@@ -61,6 +61,7 @@ def _to_new_item(item: MealItemRequest) -> NewMealItem:
         protein_g=item.protein_g,
         fat_g=item.fat_g,
         carbohydrates_g=item.carbohydrates_g,
+        alcohol_g=item.alcohol_g,
     )
 
 
@@ -163,6 +164,7 @@ async def _summarise(
         protein_g=summary.totals.protein_g,
         fat_g=summary.totals.fat_g,
         carbohydrates_g=summary.totals.carbohydrates_g,
+        alcohol_g=summary.totals.alcohol_g,
         exercise_kcal=burned,
         exercise_count=len(performed),
         net_kcal=summary.totals.kcal - burned,
@@ -335,6 +337,7 @@ def _to_estimate_response(estimate: FoodEstimate) -> FoodEstimateResponse:
                 protein_g=item.protein_g,
                 fat_g=item.fat_g,
                 carbohydrates_g=item.carbohydrates_g,
+                alcohol_g=item.alcohol_g,
                 confidence=item.confidence,
                 assumptions=item.assumptions,
             )

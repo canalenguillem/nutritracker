@@ -35,5 +35,14 @@ export const MacroTotals = ({ macros, compact = false }: MacroTotalsProps) => (
       </dt>
       <dd>{formatGrams(macros.fatG)} g</dd>
     </div>
+    {macros.alcoholG > 0 ? (
+      <div>
+        <dt>
+          <i className="metric-dot metric-dot--alcohol" aria-hidden="true" />
+          Alcohol
+        </dt>
+        <dd>{formatGrams(macros.alcoholG)} g</dd>
+      </div>
+    ) : null}
   </dl>
 );

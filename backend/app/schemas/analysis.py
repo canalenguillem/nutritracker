@@ -13,16 +13,19 @@ class EstimatedItemResponse(BaseModel):
     protein_g: Decimal
     fat_g: Decimal
     carbohydrates_g: Decimal
+    alcohol_g: Decimal = Decimal("0")
     confidence: Decimal | None
     assumptions: list[str]
 
     @computed_field
     def kcal_from_macros(self) -> Decimal:
-        return kcal_from_macros(self.protein_g, self.fat_g, self.carbohydrates_g)
+        return kcal_from_macros(self.protein_g, self.fat_g, self.carbohydrates_g, self.alcohol_g)
 
     @computed_field
     def macros_disagree(self) -> bool:
-        return macros_disagree(self.kcal, self.protein_g, self.fat_g, self.carbohydrates_g)
+        return macros_disagree(
+            self.kcal, self.protein_g, self.fat_g, self.carbohydrates_g, self.alcohol_g
+        )
 
 
 class ClarificationQuestionResponse(BaseModel):

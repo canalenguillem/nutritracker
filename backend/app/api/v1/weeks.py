@@ -35,6 +35,7 @@ from app.services.week_review import WeekReviewDisabledError, WeekReviewError
 from app.services.weeks import (
     NothingToReviewError,
     WeekAlreadyClosedError,
+    improvements_of,
     observations_of,
     previous_week_of,
 )
@@ -150,6 +151,7 @@ def _week_response(
                 exercise_kcal=day.exercise_kcal,
                 balance_kcal=day.balance_kcal,
                 sleep_hours=day.sleep_hours,
+                alcohol_g=day.alcohol_g,
                 has_food=day.has_food,
                 has_exercise=day.has_exercise,
             )
@@ -164,6 +166,10 @@ def _week_response(
         average_sleep_hours=metrics.average_sleep_hours,
         average_balance_kcal=metrics.average_balance_kcal,
         weight_change_kg=metrics.weight_change_kg,
+        expected_weight_change_kg=metrics.expected_weight_change_kg,
+        figures_disagree_with_scale=metrics.figures_disagree_with_scale,
+        total_alcohol_g=metrics.total_alcohol_g,
+        days_with_alcohol=metrics.days_with_alcohol,
         can_review=can_review,
         has_previous_review=has_previous_review,
         review=_review_response(review),
@@ -182,6 +188,9 @@ def _review_response(summary: WeeklySummary | None) -> WeekReviewResponse | None
         observations=observations_of(summary),
         comparison=summary.comparison,
         watch_out=summary.watch_out,
+        weight_note=summary.weight_note,
+        alcohol_note=summary.alcohol_note,
+        improve=improvements_of(summary),
     )
 
 
@@ -225,6 +234,7 @@ async def _metrics(
                 exercise_kcal=burned,
                 balance_kcal=balance.balance_kcal,
                 sleep_hours=night.hours if night is not None else None,
+                alcohol_g=totals.totals.alcohol_g,
                 has_food=totals.meal_count > 0,
                 has_exercise=bool(performed),
                 is_future=day > today,

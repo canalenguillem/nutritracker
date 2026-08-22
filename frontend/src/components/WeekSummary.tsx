@@ -3,6 +3,9 @@ import { formatEnergy, fromIsoDay } from "../features/meals/mealLabels";
 import { useReviewWeek, useWeek } from "../features/weeks/useWeeks";
 import type { Week } from "../types/week";
 
+/** Alcohol is not a macronutrient, but a gram of it still carries this much. */
+const KCAL_PER_ALCOHOL_G = 7;
+
 interface WeekSummaryProps {
   /** The Monday of the week being read. */
   readonly weekStart: string;
@@ -87,6 +90,13 @@ export const WeekSummary = ({ weekStart }: WeekSummaryProps) => {
           <dd>{formatEnergy(week.totalExerciseKcal)} kcal</dd>
           <span>{recordedLabel(week.daysWithExercise)}</span>
         </div>
+        {week.totalAlcoholG > 0 ? (
+          <div>
+            <dt>Alcohol</dt>
+            <dd>{formatEnergy(week.totalAlcoholG * KCAL_PER_ALCOHOL_G)} kcal</dd>
+            <span>{recordedLabel(week.daysWithAlcohol)}</span>
+          </div>
+        ) : null}
         <div>
           <dt>Sueño</dt>
           <dd>
@@ -97,7 +107,11 @@ export const WeekSummary = ({ weekStart }: WeekSummaryProps) => {
         <div>
           <dt>Peso</dt>
           <dd>{week.weightChangeKg === null ? "—" : formatWeight(week.weightChangeKg)}</dd>
-          <span>tendencia</span>
+          <span>
+            {week.expectedWeightChangeKg === null
+              ? "tendencia"
+              : `los números decían ${formatWeight(week.expectedWeightChangeKg)}`}
+          </span>
         </div>
       </dl>
 
@@ -132,6 +146,28 @@ export const WeekSummary = ({ weekStart }: WeekSummaryProps) => {
               <span>Frente a la semana anterior</span>
               No hay resumen de la semana anterior con el que compararla todavía.
             </p>
+          ) : null}
+          {written.weightNote ? (
+            <p className="week-summary__block">
+              <span>Por qué el peso va como va</span>
+              {written.weightNote}
+            </p>
+          ) : null}
+          {written.alcoholNote ? (
+            <p className="week-summary__block">
+              <span>Alcohol</span>
+              {written.alcoholNote}
+            </p>
+          ) : null}
+          {written.improve.length > 0 ? (
+            <div className="week-summary__improve">
+              <span>Qué puedes mejorar</span>
+              <ul>
+                {written.improve.map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+            </div>
           ) : null}
           {written.watchOut ? (
             <p className="week-summary__watch">{written.watchOut}</p>

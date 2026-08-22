@@ -14,6 +14,7 @@ def day(
     exercise: str = "0",
     balance: str | None = None,
     sleep: str | None = None,
+    alcohol: str = "0",
     has_food: bool = False,
     has_exercise: bool = False,
 ) -> DayMetrics:
@@ -23,6 +24,7 @@ def day(
         exercise_kcal=Decimal(exercise),
         balance_kcal=None if balance is None else Decimal(balance),
         sleep_hours=None if sleep is None else Decimal(sleep),
+        alcohol_g=Decimal(alcohol),
         has_food=has_food,
         has_exercise=has_exercise,
     )
@@ -91,3 +93,68 @@ def test_sleep_averages_only_the_nights_recorded() -> None:
 
     assert metrics.days_with_sleep == 2
     assert metrics.average_sleep_hours == Decimal("7.00")
+
+
+def test_the_figures_say_what_the_scale_should_have_done() -> None:
+    days = [day(offset, food="1800", balance="-1100", has_food=True) for offset in range(7)]
+
+    metrics = build_week_metrics(MONDAY, days, today=date(2026, 8, 24))
+
+    # 1100 kcal a day short over seven days is 7700 kcal, which is the rule of
+    # thumb for one kilogram.
+    assert metrics.expected_weight_change_kg == Decimal("-1.0")
+
+
+def test_a_scale_that_did_not_move_disagrees_with_a_week_of_deficit() -> None:
+    days = [day(offset, food="1800", balance="-1100", has_food=True) for offset in range(7)]
+
+    metrics = build_week_metrics(
+        MONDAY, days, today=date(2026, 8, 24), weight_change_kg=Decimal("0.0")
+    )
+
+    assert metrics.figures_disagree_with_scale is True
+
+
+def test_a_scale_that_followed_the_figures_does_not_disagree() -> None:
+    days = [day(offset, food="1800", balance="-1100", has_food=True) for offset in range(7)]
+
+    metrics = build_week_metrics(
+        MONDAY, days, today=date(2026, 8, 24), weight_change_kg=Decimal("-0.8")
+    )
+
+    assert metrics.figures_disagree_with_scale is False
+
+
+def test_without_a_weighing_there_is_nothing_to_disagree_with() -> None:
+    days = [day(offset, food="1800", balance="-1100", has_food=True) for offset in range(7)]
+
+    metrics = build_week_metrics(MONDAY, days, today=date(2026, 8, 24))
+
+    assert metrics.figures_disagree_with_scale is False
+
+
+def test_the_implied_change_covers_only_the_days_recorded() -> None:
+    days = [
+        day(0, food="1800", balance="-1100", has_food=True),
+        day(1, food="1800", balance="-1100", has_food=True),
+        *[day(offset) for offset in range(2, 7)],
+    ]
+
+    metrics = build_week_metrics(MONDAY, days, today=date(2026, 8, 24))
+
+    # Two days of deficit, not seven: 2200 kcal is under a third of a kilo.
+    assert metrics.expected_weight_change_kg == Decimal("-0.3")
+
+
+def test_alcohol_is_totalled_and_its_days_counted() -> None:
+    days = [
+        day(0, food="2000", has_food=True, alcohol="26"),
+        day(1, food="2000", has_food=True),
+        day(2, food="2000", has_food=True, alcohol="13"),
+        *[day(offset) for offset in range(3, 7)],
+    ]
+
+    metrics = build_week_metrics(MONDAY, days, today=date(2026, 8, 24))
+
+    assert metrics.total_alcohol_g == Decimal("39.00")
+    assert metrics.days_with_alcohol == 2

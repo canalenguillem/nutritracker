@@ -681,3 +681,44 @@ async def test_an_endless_span_is_refused(client: AsyncClient) -> None:
     )
 
     assert response.status_code == 422
+
+
+async def test_a_beer_keeps_its_calories_without_a_warning(client: AsyncClient) -> None:
+    headers = await sign_up(client)
+
+    response = await client.post(
+        "/api/v1/meals",
+        json={
+            "meal_type": "dinner",
+            "eaten_at": "2026-08-18T21:00:00+02:00",
+            "items": [
+                {
+                    "name": "Cerveza",
+                    "quantity": "330",
+                    "unit": "ml",
+                    "kcal": "140",
+                    "protein_g": "1.6",
+                    "fat_g": "0",
+                    "carbohydrates_g": "11",
+                    "alcohol_g": "13",
+                }
+            ],
+        },
+        headers=headers,
+    )
+
+    assert response.status_code == 201, response.text
+    item = response.json()["items"][0]
+    # Without counting the alcohol the macronutrients say 52 kcal against 140,
+    # and the warning fires on a figure that was right.
+    assert item["macros_disagree"] is False
+    assert response.json()["alcohol_g"] == "13.00"
+
+
+async def test_food_left_without_alcohol_carries_none(client: AsyncClient) -> None:
+    headers = await sign_up(client)
+
+    meal = await create_meal(client, headers)
+
+    assert meal["alcohol_g"] == "0.00"
+    assert meal["items"][0]["alcohol_g"] == "0.00"

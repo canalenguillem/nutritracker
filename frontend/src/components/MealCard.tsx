@@ -56,6 +56,7 @@ export const MealCard = ({ meal, onDelete, isDeleting }: MealCardProps) => (
       <p className="meal-card__macros">
         P {formatGrams(meal.proteinG)} g · C {formatGrams(meal.carbohydratesG)} g · G{" "}
         {formatGrams(meal.fatG)} g
+        {meal.alcoholG > 0 ? ` · Alcohol ${formatGrams(meal.alcoholG)} g` : ""}
       </p>
       <div className="meal-card__actions">
         <Link className="meal-card__edit" to={`/meals/${meal.id}/edit`}>

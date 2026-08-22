@@ -32,7 +32,7 @@ class Settings(BaseSettings):
     google_redirect_uri: AnyHttpUrl | None = None
     openai_api_key: SecretStr = SecretStr("")
     openai_model: str = ""
-    openai_prompt_version: str = "v1"
+    openai_prompt_version: str = "v2"
     openai_timeout_seconds: float = Field(default=30.0, gt=0, le=120)
     max_upload_mb: int = Field(default=10, ge=1, le=50)
 

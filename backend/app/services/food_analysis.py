@@ -42,6 +42,7 @@ class EstimatedItem:
     protein_g: Decimal
     fat_g: Decimal
     carbohydrates_g: Decimal
+    alcohol_g: Decimal = Decimal("0")
     confidence: Decimal | None = None
     assumptions: list[str] = field(default_factory=list)
 

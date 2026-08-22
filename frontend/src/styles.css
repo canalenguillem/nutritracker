@@ -523,6 +523,10 @@ svg {
   background: #d77d68;
 }
 
+.metric-dot--alcohol {
+  background: var(--color-warning);
+}
+
 .features-section {
   padding: 4.7rem 0;
   background: var(--color-paper);
@@ -3022,7 +3026,8 @@ select.form-field__input {
 
 .week-summary__figures {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  /* A week with drink in it carries one figure more than one without. */
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
   gap: 0.8rem;
   margin: 0;
   padding: 1rem;
@@ -3077,6 +3082,8 @@ select.form-field__input {
 }
 
 .week-summary__comparison,
+.week-summary__block,
+.week-summary__improve,
 .week-summary__watch {
   display: flex;
   flex-direction: column;
@@ -3088,11 +3095,29 @@ select.form-field__input {
   font-size: 0.92rem;
 }
 
-.week-summary__comparison span {
+.week-summary__comparison span,
+.week-summary__block span,
+.week-summary__improve span {
   color: var(--color-green-dark);
   font-size: 0.74rem;
   text-transform: uppercase;
   letter-spacing: 0.06em;
+}
+
+.week-summary__improve ul {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin: 0.35rem 0 0;
+  padding-left: 1.1rem;
+}
+
+.week-summary__block {
+  border-left: 3px solid var(--color-green);
+}
+
+.week-summary__improve {
+  border-left: 3px solid var(--color-lime);
 }
 
 .week-summary__watch {

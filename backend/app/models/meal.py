@@ -42,6 +42,8 @@ class Meal(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     protein_g: Mapped[Decimal] = mapped_column(Numeric(8, 2), default=Decimal("0"))
     fat_g: Mapped[Decimal] = mapped_column(Numeric(8, 2), default=Decimal("0"))
     carbohydrates_g: Mapped[Decimal] = mapped_column(Numeric(8, 2), default=Decimal("0"))
+    #: Pure alcohol, which carries 7 kcal a gram and no macronutrient at all.
+    alcohol_g: Mapped[Decimal] = mapped_column(Numeric(8, 2), default=Decimal("0"))
     status: Mapped[MealStatus] = mapped_column(
         Enum(MealStatus, name="meal_status", native_enum=False, create_constraint=True)
     )
@@ -66,6 +68,7 @@ class MealItem(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     protein_g: Mapped[Decimal] = mapped_column(Numeric(8, 2))
     fat_g: Mapped[Decimal] = mapped_column(Numeric(8, 2))
     carbohydrates_g: Mapped[Decimal] = mapped_column(Numeric(8, 2))
+    alcohol_g: Mapped[Decimal] = mapped_column(Numeric(8, 2), default=Decimal("0"))
     confidence: Mapped[Decimal | None] = mapped_column(Numeric(4, 3), nullable=True)
     assumptions_json: Mapped[str | None] = mapped_column(Text(), nullable=True)
     user_confirmed: Mapped[bool] = mapped_column(default=False)

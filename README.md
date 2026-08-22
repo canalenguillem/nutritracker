@@ -27,8 +27,20 @@ La Fase 16 incluye, además de todo lo anterior:
   los cuente como días sin registrar.
 - Las cifras se redondean antes de llegar al modelo, que así no puede repetir
   decimales como si la comida se hubiera pesado.
-- El resumen describe lo que pasó. No diagnostica, no receta dietas ni cifras de
-  calorías, y no lee el peso de una sola semana como grasa.
+- El resumen describe lo que pasó. No diagnostica, no lee el peso de una sola
+  semana como grasa, y no receta dietas, cifras de calorías ni pesos objetivo.
+- El resumen explica por qué la báscula va como va: la app calcula qué cambio de
+  peso implicaba el balance registrado y lo compara con la tendencia real. Cuando
+  no coinciden, lo dice y explica por qué suele pasar, que casi siempre es lo
+  comido subestimado y no la báscula estropeada.
+- El alcohol se registra aparte: 7 kcal por gramo, que no es ninguno de los tres
+  macronutrientes. Sin él, una cerveza parecía energía salida de la nada y saltaba
+  el aviso de macros sobre una cifra que estaba bien.
+- El estimador rellena los gramos de alcohol de lo que se bebe, y el resumen dice
+  qué supuso esa semana. En una semana sin alcohol no se menciona.
+- El resumen termina con entre dos y cuatro cosas concretas que mejorar, sacadas
+  de las cifras de esa semana: días sin anotar, noches sin registrar, cómo quedó
+  repartido el entrenamiento.
 
 La Fase 15 aportó el objetivo diario:
 

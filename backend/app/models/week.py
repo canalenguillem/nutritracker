@@ -30,6 +30,10 @@ class WeeklySummary(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     observations_json: Mapped[str] = mapped_column(Text())
     comparison: Mapped[str | None] = mapped_column(Text(), nullable=True)
     watch_out: Mapped[str | None] = mapped_column(Text(), nullable=True)
+    #: Why the scale did or did not follow what the week's figures suggested.
+    weight_note: Mapped[str | None] = mapped_column(Text(), nullable=True)
+    alcohol_note: Mapped[str | None] = mapped_column(Text(), nullable=True)
+    improve_json: Mapped[str | None] = mapped_column(Text(), nullable=True)
 
     days_with_food: Mapped[int] = mapped_column()
     days_with_exercise: Mapped[int] = mapped_column()
@@ -40,3 +44,5 @@ class WeeklySummary(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     average_sleep_hours: Mapped[Decimal | None] = mapped_column(Numeric(5, 2), nullable=True)
     average_balance_kcal: Mapped[Decimal | None] = mapped_column(Numeric(9, 2), nullable=True)
     weight_change_kg: Mapped[Decimal | None] = mapped_column(Numeric(6, 2), nullable=True)
+    total_alcohol_g: Mapped[Decimal | None] = mapped_column(Numeric(8, 2), nullable=True)
+    days_with_alcohol: Mapped[int | None] = mapped_column(nullable=True)

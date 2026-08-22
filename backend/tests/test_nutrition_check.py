@@ -37,3 +37,40 @@ def test_macronutrients_without_any_energy_are_a_contradiction() -> None:
 def test_a_gap_within_the_tolerance_passes() -> None:
     # 1000 against 1050, which rounding and fibre can explain.
     assert not macros_disagree(Decimal("1000"), Decimal("100"), Decimal("30"), Decimal("95"))
+
+
+def test_a_beer_is_not_a_contradiction() -> None:
+    # 330 ml at 5 %: about 13 g of alcohol, which is where most of the energy
+    # comes from. Without counting it, the macronutrients say 52 kcal against a
+    # declared 140 and the warning fires on a figure that was right.
+    assert (
+        macros_disagree(
+            kcal=Decimal("140"),
+            protein_g=Decimal("1.6"),
+            fat_g=Decimal("0"),
+            carbohydrates_g=Decimal("11"),
+            alcohol_g=Decimal("13"),
+        )
+        is False
+    )
+
+
+def test_a_drink_missing_its_alcohol_is_still_flagged() -> None:
+    assert (
+        macros_disagree(
+            kcal=Decimal("140"),
+            protein_g=Decimal("1.6"),
+            fat_g=Decimal("0"),
+            carbohydrates_g=Decimal("11"),
+        )
+        is True
+    )
+
+
+def test_alcohol_carries_seven_kilocalories_a_gram() -> None:
+    assert kcal_from_macros(
+        protein_g=Decimal("0"),
+        fat_g=Decimal("0"),
+        carbohydrates_g=Decimal("0"),
+        alcohol_g=Decimal("10"),
+    ) == Decimal("70")

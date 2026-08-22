@@ -25,6 +25,7 @@ export const mealItemResponseSchema = z
     protein_g: z.string(),
     fat_g: z.string(),
     carbohydrates_g: z.string(),
+    alcohol_g: z.string().default("0"),
     user_confirmed: z.boolean(),
     kcal_from_macros: z.string(),
     macros_disagree: z.boolean(),
@@ -43,6 +44,7 @@ export const mealResponseSchema = z
     protein_g: z.string(),
     fat_g: z.string(),
     carbohydrates_g: z.string(),
+    alcohol_g: z.string().default("0"),
     items: z.array(mealItemResponseSchema),
   })
   .passthrough();
@@ -57,6 +59,7 @@ export const dailySummaryResponseSchema = z
     protein_g: z.string(),
     fat_g: z.string(),
     carbohydrates_g: z.string(),
+    alcohol_g: z.string().default("0"),
     exercise_kcal: z.string(),
     exercise_count: z.number().int(),
     net_kcal: z.string(),
@@ -79,12 +82,15 @@ export const dailySummaryResponseSchema = z
 /** Accepts the comma used as a decimal separator in Spanish. */
 export const parseAmount = (value: string): number => Number(value.trim().replace(",", "."));
 
-const amountField = (message: string, { allowZero = true } = {}) =>
+const amountField = (message: string, { allowZero = true, allowBlank = false } = {}) =>
   z
     .string()
     .trim()
-    .min(1, message)
+    .refine((value) => (allowBlank && value === "" ? true : value.length > 0), message)
     .refine((value) => {
+      if (allowBlank && value === "") {
+        return true;
+      }
       const amount = parseAmount(value);
       if (!Number.isFinite(amount) || amount > MAX_AMOUNT) {
         return false;
@@ -100,6 +106,8 @@ export const mealItemFormSchema = z.object({
   protein_g: amountField("Indica las proteínas."),
   fat_g: amountField("Indica las grasas."),
   carbohydrates_g: amountField("Indica los carbohidratos."),
+  // Blank means none, which is what almost everything eaten carries.
+  alcohol_g: amountField("Indica los gramos de alcohol.", { allowBlank: true }),
 });
 
 export const mealFormSchema = z.object({
@@ -119,6 +127,7 @@ export const estimatedItemResponseSchema = z
     protein_g: z.string(),
     fat_g: z.string(),
     carbohydrates_g: z.string(),
+    alcohol_g: z.string().default("0"),
     confidence: z.string().nullable(),
     assumptions: z.array(z.string()),
     kcal_from_macros: z.string(),

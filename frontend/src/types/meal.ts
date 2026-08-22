@@ -27,6 +27,8 @@ export interface Macros {
   readonly proteinG: number;
   readonly fatG: number;
   readonly carbohydratesG: number;
+  /** Grams of pure alcohol, which is none of the three and carries 7 kcal each. */
+  readonly alcoholG: number;
 }
 
 /** Energy the macronutrients alone describe, and whether it contradicts the total. */

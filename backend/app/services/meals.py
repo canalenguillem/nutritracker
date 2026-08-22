@@ -30,6 +30,7 @@ class NewMealItem:
     protein_g: Decimal
     fat_g: Decimal
     carbohydrates_g: Decimal
+    alcohol_g: Decimal = Decimal("0")
 
 
 @dataclass(frozen=True)
@@ -55,6 +56,7 @@ class MealTotals:
     protein_g: Decimal = Decimal("0")
     fat_g: Decimal = Decimal("0")
     carbohydrates_g: Decimal = Decimal("0")
+    alcohol_g: Decimal = Decimal("0")
 
 
 @dataclass(frozen=True)
@@ -85,6 +87,7 @@ def _sum_items(items: list[MealItem]) -> MealTotals:
         protein_g=_round(sum((item.protein_g for item in items), Decimal("0"))),
         fat_g=_round(sum((item.fat_g for item in items), Decimal("0"))),
         carbohydrates_g=_round(sum((item.carbohydrates_g for item in items), Decimal("0"))),
+        alcohol_g=_round(sum((item.alcohol_g for item in items), Decimal("0"))),
     )
 
 
@@ -219,6 +222,7 @@ class MealService:
                 protein_g=_round(sum((meal.protein_g for meal in meals), Decimal("0"))),
                 fat_g=_round(sum((meal.fat_g for meal in meals), Decimal("0"))),
                 carbohydrates_g=_round(sum((meal.carbohydrates_g for meal in meals), Decimal("0"))),
+                alcohol_g=_round(sum((meal.alcohol_g for meal in meals), Decimal("0"))),
             ),
         )
 
@@ -239,6 +243,7 @@ def _to_item(data: NewMealItem) -> MealItem:
         protein_g=_round(data.protein_g),
         fat_g=_round(data.fat_g),
         carbohydrates_g=_round(data.carbohydrates_g),
+        alcohol_g=_round(data.alcohol_g),
         user_confirmed=True,
     )
 
@@ -249,6 +254,7 @@ def _apply_totals(meal: Meal) -> None:
     meal.protein_g = totals.protein_g
     meal.fat_g = totals.fat_g
     meal.carbohydrates_g = totals.carbohydrates_g
+    meal.alcohol_g = totals.alcohol_g
 
 
 def _hours_between(start: datetime, end: datetime) -> Decimal:

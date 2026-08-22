@@ -26,6 +26,9 @@ class FakeWeekReviewer:
             observations=["Comiste cinco días de siete."],
             comparison=None,
             watch_out=None,
+            weight_note="La báscula no se movió, y los números decían medio kilo.",
+            alcohol_note=None,
+            improve=["Anota las noches que faltan."],
         )
     )
     fails: bool = False
@@ -97,6 +100,30 @@ async def eat(client: AsyncClient, headers: dict[str, str], when: datetime, kcal
                     "protein_g": "10",
                     "fat_g": "5",
                     "carbohydrates_g": "60",
+                }
+            ],
+        },
+        headers=headers,
+    )
+    assert response.status_code == 201, response.text
+
+
+async def drink(client: AsyncClient, headers: dict[str, str], when: datetime) -> None:
+    response = await client.post(
+        "/api/v1/meals",
+        json={
+            "meal_type": "dinner",
+            "eaten_at": when.isoformat(),
+            "items": [
+                {
+                    "name": "Cerveza",
+                    "quantity": "330",
+                    "unit": "ml",
+                    "kcal": "140",
+                    "protein_g": "1.6",
+                    "fat_g": "0",
+                    "carbohydrates_g": "11",
+                    "alcohol_g": "13",
                 }
             ],
         },
@@ -252,3 +279,48 @@ async def test_a_week_reports_the_days_it_actually_holds(client: AsyncClient) ->
     assert body["days_with_food"] == 2
     assert body["total_food_kcal"] == "1200.00"
     assert body["average_food_kcal"] == "600.00"
+
+
+async def test_the_review_carries_the_weight_note_and_what_to_improve(
+    client: AsyncClient, application: FastAPI
+) -> None:
+    headers = await sign_up(client)
+    use_reviewer(application, FakeWeekReviewer())
+    await eat(client, headers, madrid_noon(this_monday()), "700")
+
+    body = (await client.post("/api/v1/weeks/review", headers=headers)).json()
+
+    assert body["review"]["weight_note"].startswith("La báscula")
+    assert body["review"]["improve"] == ["Anota las noches que faltan."]
+    assert body["review"]["alcohol_note"] is None
+
+
+async def test_a_week_reports_the_alcohol_it_holds(client: AsyncClient) -> None:
+    headers = await sign_up(client)
+    await drink(client, headers, madrid_noon(this_monday()))
+
+    body = (await client.get("/api/v1/weeks", headers=headers)).json()
+
+    assert body["total_alcohol_g"] == "13.00"
+    assert body["days_with_alcohol"] == 1
+
+
+async def test_a_dry_week_reports_no_alcohol(client: AsyncClient) -> None:
+    headers = await sign_up(client)
+    await eat(client, headers, madrid_noon(this_monday()), "700")
+
+    body = (await client.get("/api/v1/weeks", headers=headers)).json()
+
+    assert body["total_alcohol_g"] == "0.00"
+    assert body["days_with_alcohol"] == 0
+
+
+async def test_the_scale_is_not_said_to_disagree_without_a_weighing(
+    client: AsyncClient,
+) -> None:
+    headers = await sign_up(client)
+    await eat(client, headers, madrid_noon(this_monday()), "700")
+
+    body = (await client.get("/api/v1/weeks", headers=headers)).json()
+
+    assert body["figures_disagree_with_scale"] is False

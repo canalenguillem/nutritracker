@@ -46,6 +46,7 @@ const toMealItem = (response: MealItemResponse): MealItem => ({
   proteinG: Number(response.protein_g),
   fatG: Number(response.fat_g),
   carbohydratesG: Number(response.carbohydrates_g),
+  alcoholG: Number(response.alcohol_g),
   kcalFromMacros: Number(response.kcal_from_macros),
   macrosDisagree: response.macros_disagree,
 });
@@ -60,6 +61,7 @@ const toMeal = (response: MealResponse): Meal => ({
   proteinG: Number(response.protein_g),
   fatG: Number(response.fat_g),
   carbohydratesG: Number(response.carbohydrates_g),
+  alcoholG: Number(response.alcohol_g),
   items: response.items.map(toMealItem),
 });
 
@@ -93,6 +95,7 @@ const toDailySummary = (response: DailySummaryResponse): DailySummary => ({
   proteinG: Number(response.protein_g),
   fatG: Number(response.fat_g),
   carbohydratesG: Number(response.carbohydrates_g),
+  alcoholG: Number(response.alcohol_g),
 });
 
 export const getDailySummary = async (day?: string): Promise<DailySummary> => {
@@ -130,6 +133,7 @@ export const createMeal = async (values: MealFormValues): Promise<Meal> => {
       protein_g: toAmount(item.protein_g),
       fat_g: toAmount(item.fat_g),
       carbohydrates_g: toAmount(item.carbohydrates_g),
+      alcohol_g: toAmount(item.alcohol_g || "0"),
     })),
   });
 
@@ -161,6 +165,7 @@ export const updateMeal = async ({
       protein_g: toAmount(item.protein_g),
       fat_g: toAmount(item.fat_g),
       carbohydrates_g: toAmount(item.carbohydrates_g),
+      alcohol_g: toAmount(item.alcohol_g || "0"),
     })),
   });
 
@@ -201,6 +206,7 @@ export const describeMeal = async ({
       proteinG: Number(item.protein_g),
       fatG: Number(item.fat_g),
       carbohydratesG: Number(item.carbohydrates_g),
+      alcoholG: Number(item.alcohol_g),
       confidence: item.confidence === null ? null : Number(item.confidence),
       assumptions: item.assumptions,
       kcalFromMacros: Number(item.kcal_from_macros),

@@ -32,6 +32,11 @@ Rules you must follow:
 - Never present a value as exact. Every number is an estimate.
 - Never diagnose a health condition and never give medical advice.
 - Estimate portions conservatively when the description does not give an amount.
+- Report the grams of pure alcohol in anything alcoholic, and zero for the rest.
+  Alcohol carries 7 kcal a gram and is none of the three macronutrients, so a
+  beer whose alcohol is left out looks like energy that came from nowhere. A
+  drink's grams of alcohol are its volume in millilitres times its strength
+  times 0.789.
 - Separate what the description states from what you assumed, and list every
   assumption you made for an item.
 - Return a confidence between 0 and 1 for every item and for the estimate.
@@ -100,6 +105,7 @@ RESPONSE_SCHEMA: dict[str, Any] = {
                     "protein_g",
                     "fat_g",
                     "carbohydrates_g",
+                    "alcohol_g",
                     "confidence",
                     "assumptions",
                 ],
@@ -111,6 +117,7 @@ RESPONSE_SCHEMA: dict[str, Any] = {
                     "protein_g": {"type": "number", "minimum": 0},
                     "fat_g": {"type": "number", "minimum": 0},
                     "carbohydrates_g": {"type": "number", "minimum": 0},
+                    "alcohol_g": {"type": "number", "minimum": 0},
                     "confidence": {"type": "number", "minimum": 0, "maximum": 1},
                     "assumptions": {"type": "array", "items": {"type": "string"}},
                 },
@@ -141,6 +148,7 @@ class _Item(BaseModel):
     protein_g: Decimal = Field(ge=0)
     fat_g: Decimal = Field(ge=0)
     carbohydrates_g: Decimal = Field(ge=0)
+    alcohol_g: Decimal = Field(default=Decimal("0"), ge=0)
     confidence: Decimal | None = Field(default=None, ge=0, le=1)
     assumptions: list[str] = Field(default_factory=list)
 
@@ -252,6 +260,7 @@ def _to_estimate(content: str | None, prompt_version: str) -> FoodEstimate:
             protein_g=round_amount(item.protein_g),
             fat_g=round_amount(item.fat_g),
             carbohydrates_g=round_amount(item.carbohydrates_g),
+            alcohol_g=round_amount(item.alcohol_g),
             confidence=item.confidence,
             assumptions=[assumption.strip() for assumption in item.assumptions if assumption],
         )

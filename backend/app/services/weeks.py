@@ -95,6 +95,9 @@ def _apply(summary: WeeklySummary, review: WeekReview, metrics: WeekMetrics) -> 
     summary.observations_json = json.dumps(review.observations, ensure_ascii=False)
     summary.comparison = review.comparison
     summary.watch_out = review.watch_out
+    summary.weight_note = review.weight_note
+    summary.alcohol_note = review.alcohol_note
+    summary.improve_json = json.dumps(review.improve, ensure_ascii=False)
     summary.days_with_food = metrics.days_with_food
     summary.days_with_exercise = metrics.days_with_exercise
     summary.days_with_sleep = metrics.days_with_sleep
@@ -104,11 +107,25 @@ def _apply(summary: WeeklySummary, review: WeekReview, metrics: WeekMetrics) -> 
     summary.average_sleep_hours = metrics.average_sleep_hours
     summary.average_balance_kcal = metrics.average_balance_kcal
     summary.weight_change_kg = metrics.weight_change_kg
+    summary.total_alcohol_g = metrics.total_alcohol_g
+    summary.days_with_alcohol = metrics.days_with_alcohol
 
 
 def observations_of(summary: WeeklySummary) -> list[str]:
+    return _lines(summary.observations_json)
+
+
+def improvements_of(summary: WeeklySummary) -> list[str]:
+    """Empty for a summary written before there was anything to suggest."""
+    return _lines(summary.improve_json)
+
+
+def _lines(stored_json: str | None) -> list[str]:
+    if not stored_json:
+        return []
+
     try:
-        stored = json.loads(summary.observations_json)
+        stored = json.loads(stored_json)
     except json.JSONDecodeError:
         return []
 

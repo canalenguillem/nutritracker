@@ -8,11 +8,13 @@ from openai import AsyncOpenAI, OpenAIError
 from pydantic import BaseModel, Field, ValidationError
 
 from app.core.config import Settings
+from app.services.nutrition_check import KCAL_PER_ALCOHOL_G
 from app.services.week_metrics import WeekMetrics
 
 logger = logging.getLogger(__name__)
 
 MAX_OBSERVATIONS = 5
+MAX_IMPROVEMENTS = 4
 
 SYSTEM_PROMPT = """You look back at one week of a person's food, training and sleep.
 
@@ -31,24 +33,68 @@ Rules you must follow:
   repeat a figure to the decimal as though the food had been weighed.
 - A day marked as still to come has not happened yet. Never call it unrecorded
   and never count it against the person.
-- Never diagnose, never prescribe a diet or a calorie figure, and never tell
-  someone to eat more or less. Describe what happened, not what to do about it.
 - If a previous week is given, say how this one differs. If none is given, leave
   the comparison empty rather than imagining one.
-- Weight moves with water and food as much as with fat, so never read a single
-  week's weight change as fat gained or lost.
 - Keep each observation to one sentence. Between two and five of them.
-- Write everything in the language named by the user."""
+- Write everything in the language named by the user.
+
+About the weight, in weight_note:
+- Weight moves with water, salt, glycogen and what is still in the gut as much
+  as with fat, so never read a single week's change as fat gained or lost.
+- You are told what the recorded balance implies the scale should have done and
+  what the trend actually did. When they disagree, say so plainly and say why
+  that happens: intake is the figure that is usually underestimated, portions
+  and oil go unrecorded, drinks are forgotten, and training burn is usually
+  overestimated. A scale that has not moved is evidence about the record, not a
+  failure of the person.
+- When only part of the week was recorded, the implied figure covers only those
+  days, and say so.
+- One week is too short to read a trend from. Say that rather than pretending
+  the number means more than it does.
+
+About alcohol, in alcohol_note:
+- Leave it empty when no alcohol was recorded that week. Never bring it up
+  unprompted.
+- When there was, say how much energy it accounted for. Alcohol carries 7 kcal
+  a gram, feeds no muscle and no training, is usually drunk on top of a meal
+  rather than instead of it, and the body burns it first, so what was eaten
+  alongside is what gets stored. It also breaks up sleep, which shows up in the
+  next day's hunger and training.
+- Describe what it did in that week. Do not tell the person to stop drinking and
+  do not moralise about it.
+
+About what to improve, in improve:
+- Between two and four concrete things, drawn from this week's own figures.
+  "Anotaste cuatro noches de siete" is worth saying; "come menos" is not.
+- Aim them at what is recorded and at habits: the days left unrecorded, the
+  meals estimated instead of read from a label, sleep, how the training was
+  spread across the week, drinking.
+- Never prescribe a calorie figure, a diet, a weight to reach or a supplement,
+  and never diagnose anything. If the figures suggest something medical, say it
+  is worth asking a professional and leave it there.
+- Say what would make the next week's answer better, not what the person should
+  weigh."""
 
 RESPONSE_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["headline", "observations", "comparison", "watch_out"],
+    "required": [
+        "headline",
+        "observations",
+        "comparison",
+        "watch_out",
+        "weight_note",
+        "alcohol_note",
+        "improve",
+    ],
     "properties": {
         "headline": {"type": "string"},
         "observations": {"type": "array", "items": {"type": "string"}},
         "comparison": {"type": ["string", "null"]},
         "watch_out": {"type": ["string", "null"]},
+        "weight_note": {"type": ["string", "null"]},
+        "alcohol_note": {"type": ["string", "null"]},
+        "improve": {"type": "array", "items": {"type": "string"}},
     },
 }
 
@@ -58,6 +104,9 @@ class _Review(BaseModel):
     observations: list[str] = Field(default_factory=list)
     comparison: str | None = None
     watch_out: str | None = None
+    weight_note: str | None = None
+    alcohol_note: str | None = None
+    improve: list[str] = Field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -66,6 +115,9 @@ class WeekReview:
     observations: list[str] = field(default_factory=list)
     comparison: str | None = None
     watch_out: str | None = None
+    weight_note: str | None = None
+    alcohol_note: str | None = None
+    improve: list[str] = field(default_factory=list)
 
 
 class WeekReviewer(Protocol):
@@ -98,6 +150,11 @@ def describe_week(metrics: WeekMetrics, label: str) -> dict[str, Any]:
         "average_sleep_hours": _one_place(metrics.average_sleep_hours),
         "average_daily_balance_kcal": _whole(metrics.average_balance_kcal),
         "weight_trend_change_kg": _one_place(metrics.weight_change_kg),
+        "weight_change_the_figures_imply_kg": _one_place(metrics.expected_weight_change_kg),
+        "figures_and_scale_disagree": metrics.figures_disagree_with_scale,
+        "total_alcohol_g": _whole(metrics.total_alcohol_g),
+        "total_alcohol_kcal": _whole(metrics.total_alcohol_g * KCAL_PER_ALCOHOL_G),
+        "days_with_alcohol_recorded": metrics.days_with_alcohol,
         "days": [
             {
                 "day": day.day.isoformat(),
@@ -105,6 +162,7 @@ def describe_week(metrics: WeekMetrics, label: str) -> dict[str, Any]:
                 "food_kcal": _whole(day.food_kcal) if day.has_food else None,
                 "training_kcal": _whole(day.exercise_kcal) if day.has_exercise else None,
                 "sleep_hours": _one_place(day.sleep_hours),
+                "alcohol_g": _whole(day.alcohol_g) or None,
             }
             for day in metrics.days
         ],
@@ -190,4 +248,7 @@ def to_review(content: str | None) -> WeekReview:
         observations=observations[:MAX_OBSERVATIONS],
         comparison=(parsed.comparison or "").strip() or None,
         watch_out=(parsed.watch_out or "").strip() or None,
+        weight_note=(parsed.weight_note or "").strip() or None,
+        alcohol_note=(parsed.alcohol_note or "").strip() or None,
+        improve=[line.strip() for line in parsed.improve if line.strip()][:MAX_IMPROVEMENTS],
     )

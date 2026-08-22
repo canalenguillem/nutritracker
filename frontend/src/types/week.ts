@@ -7,6 +7,10 @@ export interface WeekReview {
   readonly observations: readonly string[];
   readonly comparison: string | null;
   readonly watchOut: string | null;
+  /** Why the scale did or did not follow what the week's figures suggested. */
+  readonly weightNote: string | null;
+  readonly alcoholNote: string | null;
+  readonly improve: readonly string[];
 }
 
 export interface WeekDay {
@@ -15,6 +19,7 @@ export interface WeekDay {
   readonly exerciseKcal: number;
   readonly balanceKcal: number | null;
   readonly sleepHours: number | null;
+  readonly alcoholG: number;
   readonly hasFood: boolean;
   readonly hasExercise: boolean;
 }
@@ -33,6 +38,11 @@ export interface Week {
   readonly averageSleepHours: number | null;
   readonly averageBalanceKcal: number | null;
   readonly weightChangeKg: number | null;
+  /** What the recorded balance implies the scale should have done. */
+  readonly expectedWeightChangeKg: number | null;
+  readonly figuresDisagreeWithScale: boolean;
+  readonly totalAlcoholG: number;
+  readonly daysWithAlcohol: number;
   readonly canReview: boolean;
   readonly hasPreviousReview: boolean;
   readonly review: WeekReview | null;

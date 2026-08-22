@@ -40,6 +40,7 @@ def _serialize(estimate: FoodEstimate) -> str:
                     "protein_g": str(item.protein_g),
                     "fat_g": str(item.fat_g),
                     "carbohydrates_g": str(item.carbohydrates_g),
+                    "alcohol_g": str(item.alcohol_g),
                     "confidence": None if item.confidence is None else str(item.confidence),
                     "assumptions": item.assumptions,
                 }
@@ -70,6 +71,8 @@ def _deserialize(payload: str) -> FoodEstimate:
                 protein_g=_decimal(item["protein_g"]),
                 fat_g=_decimal(item["fat_g"]),
                 carbohydrates_g=_decimal(item["carbohydrates_g"]),
+                # Estimates cached before drinks were measured carry no alcohol.
+                alcohol_g=_decimal(item.get("alcohol_g", "0")),
                 confidence=_optional_decimal(item.get("confidence")),
                 assumptions=[str(assumption) for assumption in item.get("assumptions", [])],
             )

@@ -35,6 +35,7 @@ const EMPTY_ITEM: MealItemFormValues = {
   protein_g: "",
   fat_g: "",
   carbohydrates_g: "",
+  alcohol_g: "",
 };
 
 /** The form accepts the comma, so write the estimate the way it reads in Spanish. */
@@ -49,6 +50,7 @@ const toFormItems = (estimate: FoodEstimate): MealItemFormValues[] =>
     protein_g: toFieldValue(item.proteinG),
     fat_g: toFieldValue(item.fatG),
     carbohydrates_g: toFieldValue(item.carbohydratesG),
+    alcohol_g: item.alcoholG > 0 ? toFieldValue(item.alcoholG) : "",
   }));
 
 const pad = (value: number): string => String(value).padStart(2, "0");
@@ -146,6 +148,7 @@ export const AddMealPage = () => {
         protein_g: toFieldValue(item.proteinG),
         fat_g: toFieldValue(item.fatG),
         carbohydrates_g: toFieldValue(item.carbohydratesG),
+        alcohol_g: item.alcoholG > 0 ? toFieldValue(item.alcoholG) : "",
       })),
     });
   }, [existingMeal.data, reset]);
@@ -274,6 +277,7 @@ export const AddMealPage = () => {
         protein_g: toFieldValue(item.proteinG),
         fat_g: toFieldValue(item.fatG),
         carbohydrates_g: toFieldValue(item.carbohydratesG),
+        alcohol_g: item.alcoholG > 0 ? toFieldValue(item.alcoholG) : "",
       })),
       meal.items.map((item) => item.name).join(" + "),
     );
@@ -557,6 +561,14 @@ export const AddMealPage = () => {
                     inputMode="decimal"
                     error={errors.items?.[index]?.fat_g?.message}
                     {...register(`items.${index}.fat_g`)}
+                  />
+                  <FormField
+                    label="Alcohol (g)"
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Solo bebidas"
+                    error={errors.items?.[index]?.alcohol_g?.message}
+                    {...register(`items.${index}.alcohol_g`)}
                   />
                 </div>
 

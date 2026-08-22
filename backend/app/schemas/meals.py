@@ -10,6 +10,8 @@ from app.services.nutrition_check import kcal_from_macros, macros_disagree
 MAX_AMOUNT = Decimal("999999.99")
 
 Amount = Field(ge=Decimal("0"), le=MAX_AMOUNT, decimal_places=2)
+# Almost nothing eaten carries alcohol, so leaving it out means none.
+OptionalAmount = Field(default=Decimal("0"), ge=Decimal("0"), le=MAX_AMOUNT, decimal_places=2)
 
 
 class MealItemRequest(BaseModel):
@@ -20,6 +22,8 @@ class MealItemRequest(BaseModel):
     protein_g: Decimal = Amount
     fat_g: Decimal = Amount
     carbohydrates_g: Decimal = Amount
+    #: Grams of pure alcohol, which is where a drink's energy comes from.
+    alcohol_g: Decimal = OptionalAmount
 
 
 class MealCreateRequest(BaseModel):
@@ -47,15 +51,18 @@ class MealItemResponse(BaseModel):
     protein_g: Decimal
     fat_g: Decimal
     carbohydrates_g: Decimal
+    alcohol_g: Decimal
     user_confirmed: bool
 
     @computed_field
     def kcal_from_macros(self) -> Decimal:
-        return kcal_from_macros(self.protein_g, self.fat_g, self.carbohydrates_g)
+        return kcal_from_macros(self.protein_g, self.fat_g, self.carbohydrates_g, self.alcohol_g)
 
     @computed_field
     def macros_disagree(self) -> bool:
-        return macros_disagree(self.kcal, self.protein_g, self.fat_g, self.carbohydrates_g)
+        return macros_disagree(
+            self.kcal, self.protein_g, self.fat_g, self.carbohydrates_g, self.alcohol_g
+        )
 
 
 class MealResponse(BaseModel):
@@ -71,6 +78,7 @@ class MealResponse(BaseModel):
     protein_g: Decimal
     fat_g: Decimal
     carbohydrates_g: Decimal
+    alcohol_g: Decimal
     items: list[MealItemResponse]
 
     @field_serializer("eaten_at")
@@ -86,6 +94,7 @@ class DailySummaryResponse(BaseModel):
     protein_g: Decimal
     fat_g: Decimal
     carbohydrates_g: Decimal
+    alcohol_g: Decimal
     exercise_kcal: Decimal
     exercise_count: int
     # Food minus exercise. On its own this is not a deficit, which is why the
