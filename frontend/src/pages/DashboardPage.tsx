@@ -11,6 +11,7 @@ import { MealCard } from "../components/MealCard";
 import { PageLoader } from "../components/PageLoader";
 import { WeekSummary } from "../components/WeekSummary";
 import { useAuth } from "../features/auth/useAuth";
+import { withDay } from "../features/days/selectedDay";
 import { formatDay, mondayOf } from "../features/meals/mealLabels";
 import {
   useDayExercises,
@@ -56,6 +57,8 @@ export const DashboardPage = () => {
   const selectDay = (day: string) => {
     setSearchParams(day === today ? {} : { date: day }, { replace: true });
   };
+  // What gets added belongs to the day being read, not to today.
+  const dayParam = isToday ? null : summary.logDate;
 
   return (
     <section className="dashboard">
@@ -87,13 +90,22 @@ export const DashboardPage = () => {
           <div className="dashboard__card-head">
             <h2>{isToday ? "Resumen de hoy" : "Resumen del día"}</h2>
             <div className="dashboard__actions">
-              <Link className="button button--primary button--small" to="/meals/new">
+              <Link
+                className="button button--primary button--small"
+                to={withDay("/meals/new", dayParam)}
+              >
                 Añadir comida
               </Link>
-              <Link className="button button--secondary button--small" to="/exercises/new">
+              <Link
+                className="button button--secondary button--small"
+                to={withDay("/exercises/new", dayParam)}
+              >
                 Añadir ejercicio
               </Link>
-              <Link className="button button--secondary button--small" to="/sleep/new">
+              <Link
+                className="button button--secondary button--small"
+                to={withDay("/sleep/new", dayParam)}
+              >
                 Añadir sueño
               </Link>
             </div>

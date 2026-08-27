@@ -5,6 +5,8 @@ import { useForm } from "react-hook-form";
 
 import { FormField } from "../components/FormField";
 import { PageLoader } from "../components/PageLoader";
+import { dashboardPath, useSelectedDay } from "../features/days/selectedDay";
+import { formatDay } from "../features/meals/mealLabels";
 import { getMealErrorMessage } from "../features/meals/mealErrors";
 import { qualityOptions } from "../features/sleep/sleepLabels";
 import { useNightById, useRecordNight, useUpdateNight } from "../features/sleep/useSleep";
@@ -25,22 +27,29 @@ export const AddSleepPage = () => {
   const updateNight = useUpdateNight();
   const [submissionError, setSubmissionError] = useState<string | null>(null);
   const [now] = useState(() => new Date());
+  const today = todayValue(now);
+  // A night is filed on the day it ends, which is the day being read.
+  const selectedDay = useSelectedDay() ?? today;
 
   const {
     register,
     handleSubmit,
     reset,
+    watch,
     formState: { errors, isSubmitting },
   } = useForm<SleepFormValues>({
     resolver: zodResolver(sleepFormSchema),
     defaultValues: {
-      day: todayValue(now),
+      day: selectedDay,
       bedTime: "23:30",
       wakeTime: "07:00",
       quality: "",
       notes: "",
     },
   });
+
+  /** The day the form is pointed at, which the date field can still change. */
+  const writtenDay = watch("day");
 
   const onSubmit = handleSubmit(async (values) => {
     setSubmissionError(null);
@@ -51,7 +60,7 @@ export const AddSleepPage = () => {
       } else {
         await recordNight.mutateAsync(values);
       }
-      navigate("/dashboard", { replace: true });
+      navigate(dashboardPath(values.day, today), { replace: true });
     } catch (error) {
       setSubmissionError(getMealErrorMessage(error));
     }
@@ -89,6 +98,9 @@ export const AddSleepPage = () => {
             <span aria-hidden="true">✦</span>
             {isEditing ? "Corregir" : "Descanso"}
           </p>
+          {writtenDay !== today ? (
+            <p className="add-day-notice">Estás registrando el {formatDay(writtenDay)}.</p>
+          ) : null}
           <h1>{isEditing ? "Edita la noche" : "Añade tu sueño"}</h1>
           <p>
             Apunta a qué hora te acostaste y a qué hora te levantaste. La noche se guarda en el
@@ -165,7 +177,7 @@ export const AddSleepPage = () => {
             <button className="button button--primary" type="submit" disabled={isSubmitting}>
               {isSubmitting ? "Guardando…" : isEditing ? "Guardar cambios" : "Guardar sueño"}
             </button>
-            <Link className="text-link" to="/dashboard">
+            <Link className="text-link" to={dashboardPath(watch("day"), today)}>
               Cancelar
             </Link>
           </div>

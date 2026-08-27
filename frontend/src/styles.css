@@ -3136,3 +3136,14 @@ select.form-field__input {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+.add-day-notice {
+  display: inline-block;
+  margin: 0.4rem 0 0;
+  padding: 0.35rem 0.7rem;
+  border-radius: 999px;
+  background: var(--color-green-light);
+  color: var(--color-green-dark);
+  font-size: 0.85rem;
+  font-weight: 600;
+}

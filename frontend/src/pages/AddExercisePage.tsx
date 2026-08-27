@@ -11,6 +11,8 @@ import {
   useExercise,
   useUpdateExercise,
 } from "../features/exercises/useExercises";
+import { dashboardPath, useSelectedDay } from "../features/days/selectedDay";
+import { formatDay } from "../features/meals/mealLabels";
 import { getMealErrorMessage } from "../features/meals/mealErrors";
 import { useProfile } from "../features/weight/useWeight";
 import { formatKilos } from "../features/weight/weightLabels";
@@ -35,11 +37,15 @@ export const AddExercisePage = () => {
   const knownWeightKg = profile.data?.currentWeightKg ?? null;
   const [submissionError, setSubmissionError] = useState<string | null>(null);
   const [now] = useState(() => new Date());
+  const today = todayValue(now);
+  // Reading Wednesday and adding a session means Wednesday.
+  const selectedDay = useSelectedDay() ?? today;
 
   const {
     register,
     handleSubmit,
     reset,
+    watch,
     formState: { errors, isSubmitting },
   } = useForm<ExerciseFormValues>({
     resolver: zodResolver(exerciseFormSchema),
@@ -47,13 +53,16 @@ export const AddExercisePage = () => {
       activityName: "",
       durationMinutes: "",
       intensity: "moderate",
-      day: todayValue(now),
+      day: selectedDay,
       time: timeValue(now),
       confirmedCalories: "",
       weightKg: "",
       notes: "",
     },
   });
+
+  /** The day the form is pointed at, which the date field can still change. */
+  const writtenDay = watch("day");
 
   const onSubmit = handleSubmit(async (values) => {
     setSubmissionError(null);
@@ -64,7 +73,7 @@ export const AddExercisePage = () => {
       } else {
         await createExercise.mutateAsync(values);
       }
-      navigate("/dashboard", { replace: true });
+      navigate(dashboardPath(values.day, today), { replace: true });
     } catch (error) {
       setSubmissionError(getMealErrorMessage(error));
     }
@@ -107,6 +116,9 @@ export const AddExercisePage = () => {
             <span aria-hidden="true">✦</span>
             {isEditing ? "Corregir" : "Actividad"}
           </p>
+          {writtenDay !== today ? (
+            <p className="add-day-notice">Estás registrando el {formatDay(writtenDay)}.</p>
+          ) : null}
           <h1>{isEditing ? "Edita la sesión" : "Añade ejercicio"}</h1>
           <p>
             Anota qué has hecho y cuánto ha durado. Estimamos el gasto, pero si tu reloj o la
@@ -218,7 +230,7 @@ export const AddExercisePage = () => {
             <button className="button button--primary" type="submit" disabled={isSubmitting}>
               {isSubmitting ? "Guardando…" : isEditing ? "Guardar cambios" : "Guardar ejercicio"}
             </button>
-            <Link className="text-link" to="/dashboard">
+            <Link className="text-link" to={dashboardPath(watch("day"), today)}>
               Cancelar
             </Link>
           </div>

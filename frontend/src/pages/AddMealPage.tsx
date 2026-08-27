@@ -7,7 +7,8 @@ import { EstimatePanel } from "../components/EstimatePanel";
 import { FormField } from "../components/FormField";
 import { PageLoader } from "../components/PageLoader";
 import { RecentMeals } from "../components/RecentMeals";
-import { mealTypeOptions } from "../features/meals/mealLabels";
+import { formatDay, mealTypeOptions } from "../features/meals/mealLabels";
+import { dashboardPath, useSelectedDay } from "../features/days/selectedDay";
 import { getMealErrorMessage } from "../features/meals/mealErrors";
 import {
   clearDraft,
@@ -83,6 +84,9 @@ export const AddMealPage = () => {
   const [wasRestored, setWasRestored] = useState(false);
   const photoDataUrl = useRef<string | null>(null);
   const [now] = useState(() => new Date());
+  const today = todayValue(now);
+  // Reading Wednesday and adding a meal means Wednesday.
+  const selectedDay = useSelectedDay() ?? today;
 
   const {
     control,
@@ -96,7 +100,7 @@ export const AddMealPage = () => {
     resolver: zodResolver(mealFormSchema),
     defaultValues: restoredDraft?.values ?? {
       mealType: "lunch",
-      day: todayValue(now),
+      day: selectedDay,
       time: timeValue(now),
       notes: "",
       items: [EMPTY_ITEM],
@@ -104,6 +108,8 @@ export const AddMealPage = () => {
   });
 
   const { fields, append, remove, replace } = useFieldArray({ control, name: "items" });
+  /** The day the form is pointed at, which the date field can still change. */
+  const writtenDay = watch("day");
 
   /** Add to what is already there, dropping the blank row the form starts with. */
   const addItems = (incoming: MealItemFormValues[], label: string) => {
@@ -234,7 +240,7 @@ export const AddMealPage = () => {
     clearPhoto();
     reset({
       mealType: "lunch",
-      day: todayValue(now),
+      day: selectedDay,
       time: timeValue(now),
       notes: "",
       items: [EMPTY_ITEM],
@@ -293,7 +299,8 @@ export const AddMealPage = () => {
         await createMeal.mutateAsync(values);
         clearDraft();
       }
-      navigate("/dashboard", { replace: true });
+      // Back to the day the meal landed on, which is the one worth checking.
+      navigate(dashboardPath(values.day, today), { replace: true });
     } catch (error) {
       setSubmissionError(getMealErrorMessage(error));
     }
@@ -321,6 +328,9 @@ export const AddMealPage = () => {
             <span aria-hidden="true">✦</span>
             {isEditing ? "Corregir" : "Registro manual"}
           </p>
+          {writtenDay !== today ? (
+            <p className="add-day-notice">Estás registrando el {formatDay(writtenDay)}.</p>
+          ) : null}
           <h1>{isEditing ? "Edita la comida" : "Añade una comida"}</h1>
           <p>
             Escribe lo que has comido y sus valores. Nada se estima por ti: los totales salen de
@@ -607,7 +617,7 @@ export const AddMealPage = () => {
             <button className="button button--primary" type="submit" disabled={isSubmitting}>
               {isSubmitting ? "Guardando…" : isEditing ? "Guardar cambios" : "Guardar comida"}
             </button>
-            <Link className="text-link" to="/dashboard">
+            <Link className="text-link" to={dashboardPath(watch("day"), today)}>
               Cancelar
             </Link>
           </div>

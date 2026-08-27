@@ -8,6 +8,12 @@ alimentación, actividad y objetivos nutricionales. La implementación sigue
 
 La Fase 16 incluye, además de todo lo anterior:
 
+- Lo que se añade pertenece al día que se está mirando. Al retroceder al
+  miércoles y pulsar «Añadir comida», el formulario abre en miércoles y lo dice
+  en la cabecera; al guardar, el diario se queda en miércoles en lugar de saltar
+  a hoy. Lo mismo con el ejercicio y con el sueño.
+- El día viaja en la dirección, así que sobrevive a una recarga y a volver de
+  hacer una foto.
 - Resumen semanal escrito con IA a partir de lo comido, lo dormido y lo movido
   en esos siete días.
 - La semana se navega como un calendario: la tira de días lleva sus flechas para
