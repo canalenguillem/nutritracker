@@ -8,6 +8,15 @@ alimentación, actividad y objetivos nutricionales. La implementación sigue
 
 La Fase 16 incluye, además de todo lo anterior:
 
+- El formulario avisa mientras escribes cuando las calorías de un alimento y sus
+  macros no cuadran, con la cifra que sale de sumarlos. El aviso ya existía en la
+  estimación y en el diario, pero no donde se corrige.
+- El estimador conoce las medidas de aquí: caña 200 ml, quinto 200, tercio 330,
+  jarra 500, copa de vino 150, chupito 40. Antes daba una caña por 115 ml y tres
+  cañas se quedaban en 150 kcal.
+- Y se le exige que sus propios números cuadren: la energía que declara tiene que
+  coincidir con 4/4/9/7 antes de contestar.
+
 - Lo que se añade pertenece al día que se está mirando. Al retroceder al
   miércoles y pulsar «Añadir comida», el formulario abre en miércoles y lo dice
   en la cabecera; al guardar, el diario se queda en miércoles en lugar de saltar

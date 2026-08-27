@@ -7,6 +7,7 @@ import { EstimatePanel } from "../components/EstimatePanel";
 import { FormField } from "../components/FormField";
 import { PageLoader } from "../components/PageLoader";
 import { RecentMeals } from "../components/RecentMeals";
+import { kcalFromMacros, macrosDisagree } from "../features/meals/macroCheck";
 import { formatDay, mealTypeOptions } from "../features/meals/mealLabels";
 import { dashboardPath, useSelectedDay } from "../features/days/selectedDay";
 import { getMealErrorMessage } from "../features/meals/mealErrors";
@@ -110,6 +111,8 @@ export const AddMealPage = () => {
   const { fields, append, remove, replace } = useFieldArray({ control, name: "items" });
   /** The day the form is pointed at, which the date field can still change. */
   const writtenDay = watch("day");
+  // Watched whole, so the check follows every keystroke in any of the amounts.
+  const watchedItems = watch("items");
 
   /** Add to what is already there, dropping the blank row the form starts with. */
   const addItems = (incoming: MealItemFormValues[], label: string) => {
@@ -581,6 +584,13 @@ export const AddMealPage = () => {
                     {...register(`items.${index}.alcohol_g`)}
                   />
                 </div>
+
+                {watchedItems?.[index] && macrosDisagree(watchedItems[index]) ? (
+                  <p className="meal-item-fields__mismatch" role="status">
+                    Sus macros suman {kcalFromMacros(watchedItems[index])} kcal, no{" "}
+                    {watchedItems[index].kcal.trim()}. Una de las dos cifras está mal.
+                  </p>
+                ) : null}
 
                 {fields.length > 1 ? (
                   <button
