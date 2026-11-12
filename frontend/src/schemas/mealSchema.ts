@@ -75,6 +75,8 @@ export const dailySummaryResponseSchema = z
     balance_kcal: z.string().nullable(),
     daily_target_kcal: z.string().nullable(),
     remaining_kcal: z.string().nullable(),
+    living_source: z.enum(["profile", "steps"]).default("profile"),
+    steps: z.number().int().nullable().default(null),
     is_complete: z.boolean(),
   })
   .passthrough();

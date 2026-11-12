@@ -28,6 +28,8 @@ class NewExercise:
     confirmed_calories: Decimal | None = None
     notes: str | None = None
     weight_kg: Decimal | None = None
+    #: Typed by the person, or read off a fitness app.
+    source: ExerciseSource = ExerciseSource.MANUAL
 
 
 @dataclass(frozen=True)
@@ -76,7 +78,7 @@ class ExerciseService:
                 met=(await self._met_for(user, data.activity_name)).met,
             ),
             confirmed_calories=data.confirmed_calories,
-            source=ExerciseSource.MANUAL,
+            source=data.source,
             performed_at=performed_at,
             notes=_clean_notes(data.notes),
         )

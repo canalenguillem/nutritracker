@@ -6,6 +6,7 @@ import { useForm } from "react-hook-form";
 import { FormField } from "../components/FormField";
 import { GoogleSignInButton } from "../components/GoogleSignInButton";
 import { getAuthErrorMessage } from "../features/auth/authErrors";
+import { takeReturnPath } from "../features/auth/returnPath";
 import { useAuth } from "../features/auth/useAuth";
 import { loginFormSchema } from "../schemas/authSchema";
 import type { LoginFormValues } from "../types/auth";
@@ -34,7 +35,9 @@ export const LoginPage = () => {
 
     try {
       await signIn(values);
-      const destination = (location.state as LocationState | null)?.from ?? "/dashboard";
+      const remembered = takeReturnPath();
+      const destination =
+        (location.state as LocationState | null)?.from ?? remembered ?? "/dashboard";
       navigate(destination, { replace: true });
     } catch (error) {
       setSubmissionError(getAuthErrorMessage(error));

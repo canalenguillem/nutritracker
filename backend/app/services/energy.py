@@ -32,7 +32,17 @@ DEFAULT_LIVING_FACTOR = LIVING_FACTORS["moderate"]
 
 MINUTES_PER_DAY = Decimal("1440")
 
+# With a step count the day's movement is measured rather than assumed. The
+# sedentary factor already covers digesting and the few thousand steps that
+# even a desk day takes, so only the steps beyond those are added.
+STEPS_BASE_FACTOR = LIVING_FACTORS["sedentary"]
+STEPS_IN_BASE = 2500
+# Walking costs about 0.5 kcal per kilogram per kilometre above resting, and a
+# kilometre is some 1,300 steps: roughly 0.0004 kcal per kilogram per step.
+KCAL_PER_KG_PER_STEP = Decimal("0.0004")
+
 BalanceStatus = Literal["estimated", "needs_profile"]
+LivingSource = Literal["profile", "steps"]
 
 
 @dataclass(frozen=True)
@@ -50,6 +60,8 @@ class EnergyBalance:
     daily_target_kcal: Decimal | None = None
     #: Target plus what training earned, minus what has been eaten.
     remaining_kcal: Decimal | None = None
+    #: Whether daily living came from the profile's activity level or from steps.
+    living_source: LivingSource = "profile"
 
 
 def _round(value: Decimal) -> Decimal:
@@ -82,6 +94,23 @@ def resting_energy(
     return _round(estimate)
 
 
+def living_energy(
+    resting: Decimal, activity_level: str, steps: int | None, weight_kg: Decimal
+) -> tuple[Decimal, LivingSource]:
+    """What a day of ordinary living cost, training aside.
+
+    Steps replace the profile's activity level rather than adding to it: the
+    level is a guess at exactly the movement the steps measure, and using both
+    would count the same walking twice.
+    """
+    if steps is None:
+        factor = LIVING_FACTORS.get(activity_level, DEFAULT_LIVING_FACTOR)
+        return _round(resting * factor), "profile"
+
+    walked = Decimal(max(steps - STEPS_IN_BASE, 0)) * KCAL_PER_KG_PER_STEP * weight_kg
+    return _round(resting * STEPS_BASE_FACTOR + walked), "steps"
+
+
 def energy_balance(
     *,
     consumed_kcal: Decimal,
@@ -94,6 +123,7 @@ def energy_balance(
     biological_sex: str | None,
     activity_level: str,
     today: date,
+    steps: int | None = None,
 ) -> EnergyBalance:
     """Food against everything spent, or an honest refusal.
 
@@ -110,7 +140,7 @@ def energy_balance(
         )
 
     resting = resting_energy(weight_kg, height_cm, age_on(birth_date, today), biological_sex)
-    living = _round(resting * LIVING_FACTORS.get(activity_level, DEFAULT_LIVING_FACTOR))
+    living, living_source = living_energy(resting, activity_level, steps, weight_kg)
 
     # A metabolic equivalent of 1 is resting, so the figure for a session already
     # contains the resting energy of those minutes, and daily living covers all
@@ -138,4 +168,5 @@ def energy_balance(
         balance_kcal=_round(consumed_kcal - total),
         daily_target_kcal=daily_target_kcal,
         remaining_kcal=remaining,
+        living_source=living_source,
     )

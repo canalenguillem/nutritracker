@@ -53,6 +53,15 @@ export default defineConfig(({ mode }) => {
           target: environment.VITE_API_PROXY_TARGET || "http://backend:8000",
           changeOrigin: true,
         },
+        // The MCP connector and its OAuth server, for when the public domain
+        // reaches this dev server rather than Nginx. The public Host is kept,
+        // because the connector only answers to the host it was published at.
+        "^/(mcp|authorize|token|register|revoke)(\\?.*)?$": {
+          target: environment.VITE_API_PROXY_TARGET || "http://backend:8000",
+        },
+        "^/\\.well-known/": {
+          target: environment.VITE_API_PROXY_TARGET || "http://backend:8000",
+        },
       },
     },
     preview: {

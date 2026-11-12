@@ -25,6 +25,20 @@ server {
         return 200 "healthy\n";
     }
 
+    # The MCP connector for AI assistants and the OAuth server that guards it.
+    location ~ ^/(mcp|authorize|token|register|revoke)$|^/\.well-known/ {
+        proxy_pass http://backend_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Request-ID $request_id;
+        # Tool calls answer in JSON, but never hold one back half-written.
+        proxy_buffering off;
+        proxy_read_timeout 120s;
+    }
+
     location ${API_V1_PREFIX}/ {
         proxy_pass http://backend_upstream;
         proxy_http_version 1.1;

@@ -6,6 +6,7 @@ from fastapi import APIRouter, Query, status
 
 from app.api.deps import (
     CurrentUserDependency,
+    DailyActivityServiceDependency,
     ExerciseServiceDependency,
     MealServiceDependency,
     ProfileServiceDependency,
@@ -18,6 +19,7 @@ from app.models.base import utc_now
 from app.models.user import User
 from app.models.week import WeeklySummary
 from app.schemas.weeks import WeekDayResponse, WeekResponse, WeekReviewResponse
+from app.services.daily_activity import DailyActivityService
 from app.services.daily_logs import local_log_date
 from app.services.energy import energy_balance
 from app.services.exercises import ExerciseService
@@ -52,6 +54,7 @@ async def read_week(
     weeks: WeekServiceDependency,
     meals: MealServiceDependency,
     exercises: ExerciseServiceDependency,
+    activity: DailyActivityServiceDependency,
     sleep: SleepServiceDependency,
     weights: WeightServiceDependency,
     profiles: ProfileServiceDependency,
@@ -59,7 +62,7 @@ async def read_week(
 ) -> WeekResponse:
     """The week's own figures, plus the review of it if one was written."""
     monday = _monday(week, user)
-    metrics = await _metrics(user, monday, meals, exercises, sleep, weights, profiles)
+    metrics = await _metrics(user, monday, meals, exercises, activity, sleep, weights, profiles)
     stored = await weeks.stored(user, monday)
     previous_stored = await weeks.stored(user, previous_week_of(monday))
 
@@ -77,6 +80,7 @@ async def review_week(
     weeks: WeekServiceDependency,
     meals: MealServiceDependency,
     exercises: ExerciseServiceDependency,
+    activity: DailyActivityServiceDependency,
     sleep: SleepServiceDependency,
     weights: WeightServiceDependency,
     profiles: ProfileServiceDependency,
@@ -84,12 +88,12 @@ async def review_week(
 ) -> WeekResponse:
     """Write the week up. Once the week is over its review is kept as it stands."""
     monday = _monday(week, user)
-    metrics = await _metrics(user, monday, meals, exercises, sleep, weights, profiles)
+    metrics = await _metrics(user, monday, meals, exercises, activity, sleep, weights, profiles)
 
     previous_monday = previous_week_of(monday)
     previous_stored = await weeks.stored(user, previous_monday)
     previous = (
-        await _metrics(user, previous_monday, meals, exercises, sleep, weights, profiles)
+        await _metrics(user, previous_monday, meals, exercises, activity, sleep, weights, profiles)
         if previous_stored is not None
         else None
     )
@@ -199,6 +203,7 @@ async def _metrics(
     monday: date,
     meals: MealService,
     exercises: ExerciseService,
+    activity: DailyActivityService,
     sleep: SleepService,
     weights: WeightService,
     profiles: ProfileService,
@@ -214,6 +219,7 @@ async def _metrics(
         burned = sum((item.counted_calories for item in performed), Decimal("0"))
 
         night = await sleep.night_of(user, day)
+        moved = await activity.on(user, day)
         balance = energy_balance(
             consumed_kcal=totals.totals.kcal,
             exercise_kcal=burned,
@@ -225,6 +231,7 @@ async def _metrics(
             biological_sex=profile.biological_sex,
             activity_level=profile.activity_level,
             today=day,
+            steps=moved.steps,
         )
 
         days.append(

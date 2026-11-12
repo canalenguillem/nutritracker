@@ -1,12 +1,13 @@
 from datetime import date, timedelta
-from decimal import Decimal
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile, status
 
+from app.api.day_summary import summarise_day
 from app.api.deps import (
     CurrentUserDependency,
+    DailyActivityServiceDependency,
     ExerciseServiceDependency,
     FoodAnalysisServiceDependency,
     MealServiceDependency,
@@ -15,7 +16,6 @@ from app.api.deps import (
 )
 from app.core.errors import ApiError
 from app.models.base import utc_now
-from app.models.user import User, UserProfile
 from app.schemas.analysis import (
     ClarificationQuestionResponse,
     EstimatedItemResponse,
@@ -29,8 +29,6 @@ from app.schemas.meals import (
     MealUpdateRequest,
 )
 from app.services.daily_logs import local_log_date
-from app.services.energy import energy_balance
-from app.services.exercises import ExerciseService
 from app.services.food_analysis import (
     FoodAnalysisDisabledError,
     FoodAnalysisError,
@@ -42,7 +40,6 @@ from app.services.meals import (
     EmptyMealError,
     MealChanges,
     MealNotFoundError,
-    MealService,
     NewMeal,
     NewMealItem,
 )
@@ -83,6 +80,7 @@ async def read_history(
     user: CurrentUserDependency,
     service: MealServiceDependency,
     exercises: ExerciseServiceDependency,
+    activity: DailyActivityServiceDependency,
     profiles: ProfileServiceDependency,
     start: Annotated[date | None, Query()] = None,
     end: Annotated[date | None, Query()] = None,
@@ -115,7 +113,9 @@ async def read_history(
     profile = await profiles.get_profile(user)
 
     return [
-        await _summarise(user, first + timedelta(days=offset), service, exercises, profile)
+        await summarise_day(
+            user, first + timedelta(days=offset), service, exercises, activity, profile
+        )
         for offset in range(span)
     ]
 
@@ -125,63 +125,13 @@ async def read_daily_summary(
     user: CurrentUserDependency,
     service: MealServiceDependency,
     exercises: ExerciseServiceDependency,
+    activity: DailyActivityServiceDependency,
     profiles: ProfileServiceDependency,
     log_date: LogDateQuery = None,
 ) -> DailySummaryResponse:
     day = log_date if log_date is not None else local_log_date(utc_now(), user.timezone)
-    return await _summarise(user, day, service, exercises, await profiles.get_profile(user))
-
-
-async def _summarise(
-    user: User,
-    day: date,
-    service: MealService,
-    exercises: ExerciseService,
-    profile: UserProfile,
-) -> DailySummaryResponse:
-    summary = await service.daily_totals(user, day)
-    performed = await exercises.list_exercises(user, day)
-    burned = sum((exercise.counted_calories for exercise in performed), Decimal("0.00"))
-    fasting = await service.fasting_window(user, day, utc_now())
-
-    balance = energy_balance(
-        consumed_kcal=summary.totals.kcal,
-        exercise_kcal=burned,
-        daily_target_kcal=profile.daily_calorie_target,
-        exercise_minutes=sum(exercise.duration_minutes for exercise in performed),
-        weight_kg=profile.current_weight_kg,
-        height_cm=profile.height_cm,
-        birth_date=profile.birth_date,
-        biological_sex=profile.biological_sex,
-        activity_level=profile.activity_level,
-        today=day,
-    )
-
-    return DailySummaryResponse(
-        log_date=summary.log_date,
-        meal_count=summary.meal_count,
-        total_kcal=summary.totals.kcal,
-        protein_g=summary.totals.protein_g,
-        fat_g=summary.totals.fat_g,
-        carbohydrates_g=summary.totals.carbohydrates_g,
-        alcohol_g=summary.totals.alcohol_g,
-        exercise_kcal=burned,
-        exercise_count=len(performed),
-        net_kcal=summary.totals.kcal - burned,
-        fasting_hours=fasting.hours,
-        fasting_started_at=fasting.started_at,
-        fasting_ended_at=fasting.ended_at,
-        fasting_ongoing=fasting.ongoing,
-        balance_status=balance.status,
-        resting_kcal=balance.resting_kcal,
-        living_kcal=balance.living_kcal,
-        exercise_above_resting_kcal=balance.exercise_above_resting_kcal,
-        total_expenditure_kcal=balance.total_expenditure_kcal,
-        balance_kcal=balance.balance_kcal,
-        daily_target_kcal=balance.daily_target_kcal,
-        remaining_kcal=balance.remaining_kcal,
-        is_complete=day < local_log_date(utc_now(), user.timezone),
-    )
+    profile = await profiles.get_profile(user)
+    return await summarise_day(user, day, service, exercises, activity, profile)
 
 
 @router.get("/recent", response_model=list[MealResponse])

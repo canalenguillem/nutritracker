@@ -73,6 +73,9 @@ export interface DailySummary extends Macros {
   readonly balanceKcal: number | null;
   readonly dailyTargetKcal: number | null;
   readonly remainingKcal: number | null;
+  /** "steps" when daily living was measured from a step count. */
+  readonly livingSource: "profile" | "steps";
+  readonly steps: number | null;
   /** False while the day is still running. */
   readonly isComplete: boolean;
 }

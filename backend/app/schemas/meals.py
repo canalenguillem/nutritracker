@@ -112,6 +112,12 @@ class DailySummaryResponse(BaseModel):
     balance_kcal: Decimal | None
     daily_target_kcal: Decimal | None
     remaining_kcal: Decimal | None
+    #: "steps" when daily living was measured from a step count, "profile" otherwise.
+    living_source: str
+    steps: int | None
+    distance_km: Decimal | None
+    #: The device's own calorie figure, for reference; the balance never adds it.
+    device_kcal: Decimal | None
     #: False while the day is still running, so a part-eaten day is not
     #: presented as a finished one.
     is_complete: bool

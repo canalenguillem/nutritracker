@@ -1,5 +1,6 @@
 from datetime import date
 from decimal import Decimal
+from typing import Any
 
 from app.services.energy import age_on, energy_balance, resting_energy
 
@@ -334,3 +335,38 @@ def test_a_target_does_not_disturb_the_balance() -> None:
     )
 
     assert without.balance_kcal == with_target.balance_kcal
+
+
+def _day(steps: int | None, activity_level: str = "moderate") -> Any:
+    return energy_balance(
+        consumed_kcal=Decimal("0"),
+        exercise_kcal=Decimal("0"),
+        exercise_minutes=0,
+        weight_kg=Decimal("80"),
+        height_cm=Decimal("180"),
+        birth_date=date(1980, 1, 1),
+        biological_sex="male",
+        activity_level=activity_level,
+        today=TODAY,
+        steps=steps,
+    )
+
+
+def test_steps_replace_the_activity_level() -> None:
+    # Resting 1700; sedentary base 1.2 = 2040; 7,500 steps beyond the base
+    # at 0.0004 kcal/kg/step for 80 kg add 240.
+    counted = _day(10_000, activity_level="very_active")
+
+    assert counted.living_source == "steps"
+    assert counted.living_kcal == Decimal("2280")
+
+
+def test_without_steps_the_profile_still_decides() -> None:
+    assumed = _day(None)
+
+    assert assumed.living_source == "profile"
+    assert assumed.living_kcal == Decimal("2380")  # 1700 * 1.40
+
+
+def test_a_desk_day_of_steps_adds_nothing_to_the_base() -> None:
+    assert _day(1_200).living_kcal == _day(2_500).living_kcal == Decimal("2040")

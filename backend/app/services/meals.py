@@ -39,6 +39,8 @@ class NewMeal:
     eaten_at: datetime
     items: list[NewMealItem]
     notes: str | None = None
+    #: Typed by the person, or estimated by an assistant from a photo.
+    source: MealSource = MealSource.MANUAL
 
 
 @dataclass(frozen=True)
@@ -107,8 +109,8 @@ class MealService:
             user_id=user.id,
             meal_type=data.meal_type,
             eaten_at=eaten_at,
-            source=MealSource.MANUAL,
-            # A meal the user typed needs no review; only AI estimates do.
+            source=data.source,
+            # Whatever made the estimate, the person saved it, so it is confirmed.
             status=MealStatus.CONFIRMED,
             notes=_clean_notes(data.notes),
             items=[_to_item(item) for item in data.items],

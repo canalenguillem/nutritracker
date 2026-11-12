@@ -7,6 +7,7 @@ import { AddExercisePage } from "../pages/AddExercisePage";
 import { AddMealPage } from "../pages/AddMealPage";
 import { AddSleepPage } from "../pages/AddSleepPage";
 import { AuthCallbackPage } from "../pages/AuthCallbackPage";
+import { ConnectClaudePage } from "../pages/ConnectClaudePage";
 import { DashboardPage } from "../pages/DashboardPage";
 import { HomePage } from "../pages/HomePage";
 import { LoginPage } from "../pages/LoginPage";
@@ -41,6 +42,7 @@ export const AppRouter = () => (
         <Route path="sleep/:entryId/edit" element={<AddSleepPage />} />
         <Route path="weight" element={<WeightPage />} />
         <Route path="profile" element={<ProfilePage />} />
+        <Route path="conectar-claude" element={<ConnectClaudePage />} />
       </Route>
     </Route>
 

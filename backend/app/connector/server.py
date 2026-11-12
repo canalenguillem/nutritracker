@@ -1,0 +1,349 @@
+"""MCP connector: an assistant such as Claude records food, training and steps.
+
+The assistant does the looking — the plate in a photo, the numbers in a
+fitness app screenshot — and this server only files what it sends.
+"""
+
+from collections.abc import Awaitable, Callable
+from decimal import Decimal
+from typing import Annotated, Any, Literal
+from uuid import UUID
+
+from mcp.server.auth.middleware.auth_context import get_access_token
+from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import ToolAnnotations
+from pydantic import BaseModel, Field
+from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from starlette.applications import Starlette
+
+from app.connector.oauth import NutriTrackOAuthProvider
+from app.connector.tools import FoodItem, NutritionTools, ToolInputError
+from app.core.config import Settings
+from app.models.enums import ExerciseIntensity, MealType, SleepQuality
+
+INSTRUCTIONS = """\
+Conector de NutriTrack, el diario de comida, ejercicio, pasos y sueño de la persona, con sus
+recetas habituales.
+
+COMIDA (foto del plato, de la etiqueta o una descripción):
+1. Identifica cada alimento y estima la cantidad comparándola con lo que haya en el encuadre
+   (plato, cubiertos, mano). Las medidas de aquí: caña 200 ml, tercio 330, copa de vino 150.
+2. Calcula kcal, proteínas, grasas, hidratos y alcohol de cada alimento. Las kcal tienen que
+   cuadrar con 4/4/9 y 7 por gramo de alcohol: si no cuadran, la herramienta no guarda nada.
+3. Llama a `log_meal` SIN preguntar antes. Si no te dicen la hora, no la pongas: se usa la de
+   ahora. Si no te dicen qué comida es, no pongas meal_type: se deduce de la hora (desayuno,
+   comida, cena o tentempié). Si te dicen «esto fue la cena de anoche», pon la hora.
+4. Contesta en una o dos líneas: qué has guardado, sus kcal y lo que queda del día. Menciona solo
+   los supuestos que cambien mucho la cifra (el aceite, la salsa, el tamaño de la ración).
+
+EJERCICIO Y PASOS (captura de Google Fit, del reloj, o una descripción):
+- `log_daily_activity` con los pasos del día (y distancia y kcal de la app si salen). Sustituye
+  lo que hubiera ese día, así que una captura posterior corrige la anterior.
+- `log_exercise` por cada entrenamiento (gimnasio, bici, correr, nadar, pádel…), con
+  from_device=true si sale de la app y calories con la cifra que muestre la app.
+- NO registres los paseos como ejercicio cuando hay pasos: los pasos ya los cuentan.
+- Antes de registrar desde una captura, mira con `get_day` lo que ya hay ese día para no
+  duplicar un entrenamiento.
+
+SUEÑO (captura del reloj o «me acosté a las…»):
+- `log_sleep` con la hora a la que se durmió y a la que despertó. La noche cuenta para el día en
+  que termina y sustituye a la que hubiera para esa mañana. quality solo si la persona la dice.
+  Las fases (profundo, ligero, despertares) y el tiempo dormido que dé el reloj van en notes.
+
+RECETAS (platos que se repiten: «guarda mi pollo al curry»):
+- `save_recipe` con los ingredientes EN CRUDO, sus kcal y macros, y cuántas raciones salen.
+  Si la persona pesa el plato ya hecho, pon cooked_weight_g: solo así se puede apuntar en gramos.
+  Guardar con el mismo nombre sustituye la receta.
+- Al comer un plato guardado, `log_recipe` con el nombre y servings o grams. No recalcules nada:
+  la app reparte las cifras. Lo que se coma aparte (pan, postre) va en extra_items.
+- Antes de estimar un plato desde cero, si te suena a algo habitual, mira `list_recipes`.
+
+CORREGIR: `get_day` da los ids; borra con `delete_meal`/`delete_exercise` y vuelve a registrar.
+
+El balance es una estimación. Un día que no ha terminado no tiene déficit todavía: habla de lo
+que queda por comer (remaining_kcal), no de déficit. No des consejos médicos ni dietas.
+"""
+
+
+class Food(BaseModel):
+    name: Annotated[str, Field(min_length=1, max_length=180, description="En español")]
+    quantity: Annotated[float, Field(gt=0, le=100_000)]
+    unit: Annotated[str, Field(min_length=1, max_length=32, description="g, ml, unidad…")]
+    kcal: Annotated[float, Field(ge=0, le=20_000)]
+    protein_g: Annotated[float, Field(ge=0, le=5_000)]
+    fat_g: Annotated[float, Field(ge=0, le=5_000)]
+    carbohydrates_g: Annotated[float, Field(ge=0, le=5_000)]
+    alcohol_g: Annotated[float, Field(ge=0, le=5_000)] = 0
+
+
+MealKind = Literal["breakfast", "lunch", "dinner", "snack"]
+Intensity = Literal["low", "moderate", "high", "very_high"]
+When = Annotated[
+    str | None,
+    Field(
+        description=(
+            "Hora local, «HH:MM» (la última vez que el reloj la marcó) o «AAAA-MM-DDTHH:MM». "
+            "Omítela si fue ahora."
+        )
+    ),
+]
+Day = Annotated[str | None, Field(description="«AAAA-MM-DD», «hoy» o «ayer». Por defecto hoy.")]
+
+
+def _decimal(value: float) -> Decimal:
+    return Decimal(str(value)).quantize(Decimal("0.01"))
+
+
+def _food_item(food: Food) -> FoodItem:
+    return FoodItem(
+        name=food.name.strip(),
+        quantity=_decimal(food.quantity),
+        unit=food.unit.strip(),
+        kcal=_decimal(food.kcal),
+        protein_g=_decimal(food.protein_g),
+        fat_g=_decimal(food.fat_g),
+        carbohydrates_g=_decimal(food.carbohydrates_g),
+        alcohol_g=_decimal(food.alcohol_g),
+    )
+
+
+def _user_id() -> UUID:
+    token = get_access_token()
+    if token is None or token.subject is None:
+        raise ToolError("No autorizado: vuelve a conectar NutriTrack en Claude.")
+    return UUID(token.subject)
+
+
+async def _run[T](call: Awaitable[T]) -> T:
+    try:
+        return await call
+    except ToolInputError as error:
+        raise ToolError(str(error)) from None
+
+
+def build_connector(
+    settings: Settings,
+    session_factory: Callable[[], async_sessionmaker[AsyncSession]],
+    redis_client: Redis | None,
+) -> tuple[MCPServer[Any], Starlette, NutriTrackOAuthProvider]:
+    base = settings.public_url.rstrip("/")
+    provider = NutriTrackOAuthProvider(settings, session_factory)
+    tools = NutritionTools(settings, session_factory, redis_client)
+
+    server: MCPServer[Any] = MCPServer(
+        name="NutriTrack",
+        instructions=INSTRUCTIONS,
+        auth_server_provider=provider,
+        auth=AuthSettings(
+            issuer_url=base,
+            resource_server_url=f"{base}/mcp",
+            client_registration_options=ClientRegistrationOptions(enabled=True),
+            revocation_options=RevocationOptions(enabled=True),
+            validate_token_resource=False,
+        ),
+    )
+
+    @server.tool(annotations=ToolAnnotations(destructiveHint=False))
+    async def log_meal(
+        items: Annotated[list[Food], Field(min_length=1, max_length=40)],
+        when: When = None,
+        meal_type: Annotated[
+            MealKind | None,
+            Field(description="Solo si la persona lo dice; si no, se deduce de la hora."),
+        ] = None,
+        notes: Annotated[str | None, Field(max_length=2000)] = None,
+    ) -> dict[str, Any]:
+        """Guarda una comida con sus alimentos y devuelve cómo va el día.
+
+        Cada alimento lleva su cantidad, kcal y macros, que tienen que cuadrar entre sí.
+        """
+        return await _run(
+            tools.log_meal(
+                _user_id(),
+                [_food_item(food) for food in items],
+                when=when,
+                meal_type=MealType(meal_type) if meal_type else None,
+                notes=notes,
+            )
+        )
+
+    @server.tool(annotations=ToolAnnotations(destructiveHint=False))
+    async def log_exercise(
+        activity: Annotated[
+            str, Field(min_length=1, max_length=120, description="En español: correr, pesas…")
+        ],
+        duration_minutes: Annotated[int, Field(gt=0, le=1440)],
+        intensity: Intensity,
+        calories: Annotated[
+            float | None,
+            Field(ge=0, le=10_000, description="Las kcal que muestre la app, si las hay."),
+        ] = None,
+        when: When = None,
+        from_device: Annotated[
+            bool, Field(description="True si lo lees de una app o reloj.")
+        ] = False,
+        notes: Annotated[str | None, Field(max_length=2000)] = None,
+    ) -> dict[str, Any]:
+        """Guarda un entrenamiento. Sin calories, el gasto se estima por METs y el peso."""
+        return await _run(
+            tools.log_exercise(
+                _user_id(),
+                activity.strip(),
+                duration_minutes,
+                ExerciseIntensity(intensity),
+                calories=calories,
+                when=when,
+                notes=notes,
+                from_device=from_device,
+            )
+        )
+
+    @server.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=True))
+    async def log_daily_activity(
+        steps: Annotated[int, Field(ge=0, le=200_000)],
+        day: Day = None,
+        distance_km: Annotated[float | None, Field(ge=0, le=500)] = None,
+        device_kcal: Annotated[
+            float | None,
+            Field(ge=0, le=20_000, description="Las kcal que dé la app, solo como referencia."),
+        ] = None,
+    ) -> dict[str, Any]:
+        """Guarda los pasos de un día, sustituyendo los que hubiera.
+
+        Con pasos, el gasto de la vida diaria se calcula con ellos en lugar del nivel de
+        actividad del perfil.
+        """
+        return await _run(
+            tools.log_daily_activity(
+                _user_id(), steps, day=day, distance_km=distance_km, device_kcal=device_kcal
+            )
+        )
+
+    @server.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=True))
+    async def log_sleep(
+        fell_asleep: Annotated[
+            str, Field(description="Hora local a la que se durmió: «HH:MM» o «AAAA-MM-DDTHH:MM».")
+        ],
+        woke_up: Annotated[
+            str,
+            Field(
+                description="Hora local a la que despertó: «HH:MM» (la más reciente) o completa."
+            ),
+        ],
+        quality: Annotated[
+            Literal["poor", "fair", "good", "very_good"] | None,
+            Field(description="Solo si la persona dice qué tal durmió."),
+        ] = None,
+        notes: Annotated[str | None, Field(max_length=2000)] = None,
+    ) -> dict[str, Any]:
+        """Guarda una noche de sueño, sustituyendo la que hubiera para esa mañana."""
+        return await _run(
+            tools.log_sleep(
+                _user_id(),
+                fell_asleep,
+                woke_up,
+                quality=SleepQuality(quality) if quality else None,
+                notes=notes,
+            )
+        )
+
+    @server.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=True))
+    async def save_recipe(
+        name: Annotated[str, Field(min_length=1, max_length=180)],
+        servings: Annotated[float, Field(gt=0, le=100, description="Raciones que salen.")],
+        ingredients: Annotated[
+            list[Food],
+            Field(min_length=1, max_length=60, description="En crudo, con sus kcal y macros."),
+        ],
+        cooked_weight_g: Annotated[
+            float | None,
+            Field(gt=0, le=100_000, description="Peso del plato ya hecho, si se ha pesado."),
+        ] = None,
+        notes: Annotated[str | None, Field(max_length=2000)] = None,
+    ) -> dict[str, Any]:
+        """Guarda un plato habitual (sustituye el del mismo nombre) y da sus cifras por ración."""
+        return await _run(
+            tools.save_recipe(
+                _user_id(),
+                name,
+                _decimal(servings),
+                [_food_item(food) for food in ingredients],
+                cooked_weight_g=_decimal(cooked_weight_g) if cooked_weight_g else None,
+                notes=notes,
+            )
+        )
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    async def list_recipes(
+        query: Annotated[str | None, Field(description="Parte del nombre, opcional.")] = None,
+    ) -> dict[str, Any]:
+        """Los platos guardados, con cifras por ración, por 100 g y sus ingredientes."""
+        return await _run(tools.list_recipes(_user_id(), query))
+
+    @server.tool(annotations=ToolAnnotations(destructiveHint=False))
+    async def log_recipe(
+        name: Annotated[str, Field(min_length=1, max_length=180, description="Nombre o parte.")],
+        servings: Annotated[float | None, Field(gt=0, le=100)] = None,
+        grams: Annotated[
+            float | None, Field(gt=0, le=10_000, description="Solo si la receta tiene peso.")
+        ] = None,
+        extra_items: Annotated[
+            list[Food] | None, Field(max_length=40, description="Lo comido aparte del plato.")
+        ] = None,
+        when: When = None,
+        meal_type: Annotated[
+            MealKind | None,
+            Field(description="Solo si la persona lo dice; si no, se deduce de la hora."),
+        ] = None,
+        notes: Annotated[str | None, Field(max_length=2000)] = None,
+    ) -> dict[str, Any]:
+        """Apunta una comida con una parte de un plato guardado (raciones o gramos)."""
+        return await _run(
+            tools.log_recipe(
+                _user_id(),
+                name,
+                servings=_decimal(servings) if servings is not None else None,
+                grams=_decimal(grams) if grams is not None else None,
+                extra_items=[_food_item(food) for food in extra_items or []],
+                when=when,
+                meal_type=MealType(meal_type) if meal_type else None,
+                notes=notes,
+            )
+        )
+
+    @server.tool(annotations=ToolAnnotations(destructiveHint=True))
+    async def delete_recipe(name: str) -> dict[str, Any]:
+        """Borra un plato guardado. Las comidas ya apuntadas con él no cambian."""
+        return await _run(tools.delete_recipe(_user_id(), name))
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    async def get_day(day: Day = None) -> dict[str, Any]:
+        """Lo registrado un día: comidas, ejercicios (con ids), noche anterior, pasos y balance."""
+        return await _run(tools.read_day(_user_id(), day))
+
+    @server.tool(annotations=ToolAnnotations(destructiveHint=True))
+    async def delete_meal(meal_id: str) -> dict[str, Any]:
+        """Borra una comida (el id sale de get_day)."""
+        return await _run(tools.delete_meal(_user_id(), meal_id))
+
+    @server.tool(annotations=ToolAnnotations(destructiveHint=True))
+    async def delete_exercise(exercise_id: str) -> dict[str, Any]:
+        """Borra un entrenamiento (el id sale de get_day)."""
+        return await _run(tools.delete_exercise(_user_id(), exercise_id))
+
+    host = base.split("//", 1)[1]
+    app = server.streamable_http_app(
+        streamable_http_path="/mcp",
+        stateless_http=True,
+        json_response=True,
+        transport_security=TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=[host, "localhost", "localhost:*", "127.0.0.1:*", "backend:*"],
+            allowed_origins=[base, "https://claude.ai", "https://www.claude.ai"],
+        ),
+    )
+    return server, app, provider

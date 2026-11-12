@@ -2,6 +2,7 @@ import { Link, Navigate, useSearchParams } from "react-router-dom";
 
 import { PageLoader } from "../components/PageLoader";
 import { getCallbackErrorMessage } from "../features/auth/authErrors";
+import { takeReturnPath } from "../features/auth/returnPath";
 import { useAuth } from "../features/auth/useAuth";
 
 export const AuthCallbackPage = () => {
@@ -26,5 +27,9 @@ export const AuthCallbackPage = () => {
     return <PageLoader message="Completando el acceso…" />;
   }
 
-  return <Navigate to={status === "authenticated" ? "/dashboard" : "/login"} replace />;
+  if (status !== "authenticated") {
+    return <Navigate to="/login" replace />;
+  }
+
+  return <Navigate to={takeReturnPath() ?? "/dashboard"} replace />;
 };

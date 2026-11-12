@@ -6,6 +6,38 @@ alimentación, actividad y objetivos nutricionales. La implementación sigue
 
 ## Estado actual
 
+La Fase 17 lleva el diario a Claude:
+
+- Conector MCP en `PUBLIC_URL/mcp`. Desde claude.ai se manda la foto del plato,
+  Claude estima alimentos, cantidades y macros, y lo guarda sin pasar por el
+  formulario. El estimador de la app sigue ahí, pero ya no hace falta.
+- Si no se dice qué comida es, se deduce de la hora en el reloj de la cuenta:
+  desayuno de 5 a 11, comida de 13 a 17, cena de 20 a 2 y tentempié en los
+  huecos. Una hora suelta que todavía no ha llegado hoy se entiende de ayer.
+- Las calorías tienen que cuadrar con los macros también aquí: si no, no se
+  guarda nada y Claude recibe qué alimento falla para corregirlo.
+- Pasos del día, a partir de una captura de Google Fit o del reloj. Con pasos,
+  la vida diaria se calcula con ellos (1,2 × reposo más 0,0004 kcal por kilo y
+  paso a partir de 2.500) en lugar del nivel de actividad del perfil, que era
+  una suposición de eso mismo. Sumar los dos contaría dos veces el andar.
+- Los paseos no se registran como ejercicio cuando hay pasos; los
+  entrenamientos sí, con las kcal que muestre la app.
+- Sueño desde la captura del reloj: la noche cuenta para el día en que termina
+  y una segunda lectura de la misma mañana sustituye a la primera. Las fases que
+  dé el reloj se guardan como nota.
+- Recetas: los platos habituales se guardan una vez, con los ingredientes en
+  crudo y las raciones que salen, y se apuntan después por raciones o por gramos
+  sin volver a estimarlos. Los gramos solo se admiten si se conoce el peso del
+  plato ya cocinado, porque cocinar cambia el agua y los gramos en crudo no
+  sirven para repartir.
+- Claude puede leer cualquier día y borrar lo que registró por error.
+- Acceso con OAuth propio: claude.ai se registra solo, la persona aprueba en
+  «Conectar con Claude» con su sesión de siempre, y solo se guardan hashes.
+
+Para conectarlo: `PUBLIC_URL` en `.env` con la dirección HTTPS pública y, en
+claude.ai, *Settings → Connectors → Add custom connector* con
+`PUBLIC_URL/mcp`.
+
 La Fase 16 incluye, además de todo lo anterior:
 
 - El formulario avisa mientras escribes cuando las calorías de un alimento y sus

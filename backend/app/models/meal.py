@@ -2,7 +2,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import Date, DateTime, Enum, ForeignKey, Index, Numeric, String, Text
+from sqlalchemy import Date, DateTime, Enum, ForeignKey, Index, Integer, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -16,6 +16,12 @@ class DailyLog(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     log_date: Mapped[date] = mapped_column(Date())
     notes: Mapped[str | None] = mapped_column(Text(), nullable=True)
+    #: What a phone or watch counted for the whole day. With steps, daily living
+    #: is measured instead of taken from the profile's activity level.
+    steps: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+    distance_km: Mapped[Decimal | None] = mapped_column(Numeric(6, 2), nullable=True)
+    #: The device's own calorie figure, kept for reference and never added up.
+    device_kcal: Mapped[Decimal | None] = mapped_column(Numeric(8, 2), nullable=True)
 
     meals: Mapped[list["Meal"]] = relationship(
         back_populates="daily_log", cascade="all, delete-orphan"

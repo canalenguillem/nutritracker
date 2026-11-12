@@ -90,6 +90,8 @@ const toDailySummary = (response: DailySummaryResponse): DailySummary => ({
   dailyTargetKcal:
     response.daily_target_kcal === null ? null : Number(response.daily_target_kcal),
   remainingKcal: response.remaining_kcal === null ? null : Number(response.remaining_kcal),
+  livingSource: response.living_source,
+  steps: response.steps,
   isComplete: response.is_complete,
   kcal: Number(response.total_kcal),
   proteinG: Number(response.protein_g),

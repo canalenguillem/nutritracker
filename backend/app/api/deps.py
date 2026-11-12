@@ -20,6 +20,7 @@ from app.repositories.weekly_summaries import SQLAlchemyWeeklySummaryRepository
 from app.repositories.weights import SQLAlchemyWeightRepository
 from app.security.tokens import TokenValidationError, decode_access_token
 from app.services.auth import AuthService, RequestContext
+from app.services.daily_activity import DailyActivityService
 from app.services.exercises import ExerciseService
 from app.services.food_analysis import FoodAnalysisService
 from app.services.food_estimate_cache import RedisFoodEstimateCache
@@ -96,6 +97,15 @@ def get_exercise_service(
 
 
 ExerciseServiceDependency = Annotated[ExerciseService, Depends(get_exercise_service)]
+
+
+def get_daily_activity_service(session: SessionDependency) -> DailyActivityService:
+    return DailyActivityService(SQLAlchemyDailyLogRepository(session))
+
+
+DailyActivityServiceDependency = Annotated[
+    DailyActivityService, Depends(get_daily_activity_service)
+]
 
 
 def get_sleep_service(session: SessionDependency) -> SleepService:

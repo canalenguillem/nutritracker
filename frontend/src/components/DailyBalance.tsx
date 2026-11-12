@@ -94,6 +94,9 @@ export const DailyBalance = ({ summary }: DailyBalanceProps) => {
           <dt>
             Vida diaria
             <span className="balance__aside">
+              {summary.livingSource === "steps" && summary.steps !== null
+                ? `${summary.steps.toLocaleString("es-ES")} pasos, `
+                : ""}
               incluye {formatEnergy(summary.restingKcal ?? 0)} kcal en reposo
             </span>
           </dt>

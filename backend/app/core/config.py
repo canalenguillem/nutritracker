@@ -22,6 +22,9 @@ class Settings(BaseSettings):
     backend_host: str = "0.0.0.0"
     backend_port: int = Field(default=8000, ge=1, le=65535)
     frontend_url: str = "http://localhost:3000"
+    #: The HTTPS address the app is published at. Setting it opens the MCP
+    #: connector, because claude.ai can only reach a public HTTPS server.
+    public_url: str = ""
     cors_origins: str = ""
     registration_open: bool = True
     jwt_secret_key: SecretStr = SecretStr("")
@@ -81,6 +84,10 @@ class Settings(BaseSettings):
     @property
     def food_analysis_enabled(self) -> bool:
         return bool(self.openai_api_key.get_secret_value() and self.openai_model)
+
+    @property
+    def mcp_enabled(self) -> bool:
+        return bool(self.public_url)
 
     @property
     def google_oauth_enabled(self) -> bool:
