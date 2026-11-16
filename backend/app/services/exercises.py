@@ -3,7 +3,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID
 
-from app.models.enums import ExerciseIntensity, ExerciseSource
+from app.models.enums import CaloriesKind, ExerciseIntensity, ExerciseSource
 from app.models.exercise import Exercise
 from app.models.user import User, UserProfile
 from app.repositories.daily_logs import DailyLogRepository
@@ -30,6 +30,10 @@ class NewExercise:
     weight_kg: Decimal | None = None
     #: Typed by the person, or read off a fitness app.
     source: ExerciseSource = ExerciseSource.MANUAL
+    #: Whether confirmed_calories include resting, as watches show both.
+    calories_kind: CaloriesKind = CaloriesKind.TOTAL
+    #: Steps the watch counted during the session, if it says.
+    steps: int | None = None
 
 
 @dataclass(frozen=True)
@@ -79,6 +83,8 @@ class ExerciseService:
             ),
             confirmed_calories=data.confirmed_calories,
             source=data.source,
+            calories_kind=data.calories_kind,
+            steps=data.steps,
             performed_at=performed_at,
             notes=_clean_notes(data.notes),
         )

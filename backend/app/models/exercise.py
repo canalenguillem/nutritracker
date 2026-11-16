@@ -2,11 +2,11 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Index, Numeric, String, Text
+from sqlalchemy import DateTime, Enum, ForeignKey, Index, Integer, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
-from app.models.enums import ExerciseIntensity, ExerciseSource
+from app.models.enums import CaloriesKind, ExerciseIntensity, ExerciseSource
 from app.models.meal import DailyLog
 
 
@@ -32,10 +32,29 @@ class Exercise(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     source: Mapped[ExerciseSource] = mapped_column(
         Enum(ExerciseSource, name="exercise_source", native_enum=False, create_constraint=True)
     )
+    #: Whether confirmed_calories include the resting energy of those minutes.
+    #: Watches show both figures, and subtracting resting from an active one
+    #: would take it off twice.
+    calories_kind: Mapped[CaloriesKind] = mapped_column(
+        Enum(CaloriesKind, name="calories_kind", native_enum=False, create_constraint=True),
+        default=CaloriesKind.TOTAL,
+        server_default=CaloriesKind.TOTAL.name,
+    )
+    #: Steps the watch counted during the session. They are also in the day's
+    #: total, and the session's calories already pay for them, so they are taken
+    #: off the steps that measure daily living.
+    steps: Mapped[int | None] = mapped_column(Integer(), nullable=True)
     performed_at: Mapped[datetime] = mapped_column(DateTime())
     notes: Mapped[str | None] = mapped_column(Text(), nullable=True)
 
     daily_log: Mapped[DailyLog] = relationship()
+
+    @property
+    def minutes_with_resting(self) -> int:
+        """The minutes whose resting energy the counted calories already contain."""
+        if self.confirmed_calories is not None and self.calories_kind is CaloriesKind.ACTIVE:
+            return 0
+        return self.duration_minutes
 
     @property
     def counted_calories(self) -> Decimal:

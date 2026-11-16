@@ -114,7 +114,12 @@ class DailySummaryResponse(BaseModel):
     remaining_kcal: Decimal | None
     #: "steps" when daily living was measured from a step count, "profile" otherwise.
     living_source: str
+    #: What the watch counted for the whole day, workouts included.
     steps: int | None
+    steps_in_training: int = 0
+    #: The steps daily living is measured from: the day's less the workouts'.
+    steps_for_daily_living: int | None = None
+    steps_warning: str | None = None
     distance_km: Decimal | None
     #: The device's own calorie figure, for reference; the balance never adds it.
     device_kcal: Decimal | None

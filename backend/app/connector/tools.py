@@ -21,6 +21,7 @@ from app.api.day_summary import summarise_day
 from app.core.config import Settings
 from app.models.base import utc_now
 from app.models.enums import (
+    CaloriesKind,
     ExerciseIntensity,
     ExerciseSource,
     MealSource,
@@ -29,7 +30,7 @@ from app.models.enums import (
     UserStatus,
 )
 from app.models.exercise import Exercise
-from app.models.meal import Meal
+from app.models.meal import Meal, MealItem
 from app.models.recipe import Recipe
 from app.models.user import User
 from app.repositories.daily_logs import SQLAlchemyDailyLogRepository
@@ -38,12 +39,14 @@ from app.repositories.meals import SQLAlchemyMealRepository
 from app.repositories.recipes import SQLAlchemyRecipeRepository
 from app.repositories.sleep import SQLAlchemySleepRepository
 from app.repositories.user_profiles import SQLAlchemyUserProfileRepository
+from app.repositories.weights import SQLAlchemyWeightRepository
 from app.schemas.meals import DailySummaryResponse
 from app.services.daily_activity import DailyActivityService, DayActivity
-from app.services.daily_logs import local_log_date
+from app.services.daily_logs import local_log_date, naive_utc
+from app.services.day_status import DayStatus, DayStatusService
 from app.services.exercises import ExerciseNotFoundError, ExerciseService, NewExercise
 from app.services.meal_slots import meal_type_at
-from app.services.meals import MealNotFoundError, MealService, NewMeal, NewMealItem
+from app.services.meals import MealChanges, MealNotFoundError, MealService, NewMeal, NewMealItem
 from app.services.met_cache import RedisMetCache
 from app.services.met_lookup import OpenAIMetLookup
 from app.services.nutrition_check import kcal_from_macros, macros_disagree
@@ -65,11 +68,24 @@ from app.services.sleep import (
     SleptNight,
     hours_of,
 )
+from app.services.weights import NewWeightEntry, WeightService
 
 # A photo sent a little after the plate was finished is normal; one dated well
 # into the future is a mistake, most likely a time read on the wrong day.
 FUTURE_TOLERANCE = timedelta(minutes=15)
 MAX_STEPS = 200_000
+MIN_WEIGHT_KG, MAX_WEIGHT_KG = Decimal("25"), Decimal("350")
+MAX_RANGE_DAYS = 31
+MAX_BATCH_MEALS = 62
+#: Two servings of the same dish this close together are the same one recorded twice.
+SAME_SERVING_WINDOW = timedelta(minutes=30)
+#: A save repeated this soon, for the same food at the same time, is the client
+#: retrying a call whose answer it never got, not a second plate.
+RETRY_WINDOW = timedelta(minutes=10)
+RETRY_NOTE = (
+    "Ya estaba guardado hace un momento (seguramente un reintento tras un error): "
+    "no se ha duplicado."
+)
 
 MEAL_LABELS = {
     MealType.BREAKFAST: "desayuno",
@@ -103,6 +119,21 @@ class _Services:
     profiles: ProfileService
     sleep: SleepService
     recipes: RecipeService
+    status: DayStatusService
+    weights: WeightService
+
+
+@dataclass(frozen=True)
+class _DayParts:
+    summary: DailySummaryResponse
+    meals: list[Meal]
+    exercises: list[Exercise]
+    night: SleptNight | None
+    status: DayStatus
+    #: Judged on this tool's clock, so a test's fixed "now" holds everywhere.
+    over: bool
+    #: The scale that morning, if the person weighed in.
+    weight_kg: Decimal | None = None
 
 
 def _zone(user: User) -> ZoneInfo:
@@ -187,6 +218,30 @@ def resolve_day(text: str | None, zone: ZoneInfo, now: datetime) -> date:
     return day
 
 
+def parse_clock(text: str) -> time:
+    cleaned = text.strip()
+    try:
+        if len(cleaned) > 5 or ":" not in cleaned:
+            raise ValueError(cleaned)
+        return time.fromisoformat(cleaned.zfill(5))
+    except ValueError as error:
+        raise ToolInputError(f"No entiendo la hora «{text}». Usa «HH:MM».") from error
+
+
+def resolve_week(text: str, zone: ZoneInfo, now: datetime) -> tuple[date, date]:
+    """Monday to Sunday: «esta», «pasada» or any day in it. This week ends today."""
+    today = now.astimezone(zone).date()
+    cleaned = text.strip().lower()
+    if cleaned in {"esta", "this", "actual"}:
+        anchor = today
+    elif cleaned in {"pasada", "last", "anterior"}:
+        anchor = today - timedelta(days=7)
+    else:
+        anchor = resolve_day(cleaned, zone, now)
+    monday = anchor - timedelta(days=anchor.weekday())
+    return monday, min(monday + timedelta(days=6), today)
+
+
 class NutritionTools:
     def __init__(
         self,
@@ -217,8 +272,8 @@ class NutritionTools:
             moment = resolve_moment(when, zone, self._now())
             chosen_type = meal_type or meal_type_at(moment.time())
 
-            services = self._services(session)
-            meal = await services.meals.create_meal(
+            meal, retried = await self._save_meal(
+                session,
                 user,
                 NewMeal(
                     meal_type=chosen_type,
@@ -230,11 +285,14 @@ class NutritionTools:
             )
             day = await self._day(session, user, local_log_date(meal.eaten_at, user.timezone))
 
-        return {
-            "saved": _meal_view(meal, zone),
-            "type_chosen_by": "you" if meal_type is not None else "time of day",
-            "day": day,
-        }
+        return _with_retry_note(
+            {
+                "saved": _meal_view(meal, zone),
+                "type_chosen_by": "you" if meal_type is not None else "time of day",
+                "day": day,
+            },
+            retried,
+        )
 
     async def log_exercise(
         self,
@@ -246,9 +304,13 @@ class NutritionTools:
         when: str | None = None,
         notes: str | None = None,
         from_device: bool = False,
+        calories_kind: CaloriesKind = CaloriesKind.TOTAL,
+        steps: int | None = None,
     ) -> dict[str, Any]:
         if duration_minutes <= 0:
             raise ToolInputError("La duración tiene que ser de al menos un minuto.")
+        if steps is not None and not 0 <= steps <= MAX_STEPS:
+            raise ToolInputError(f"{steps} pasos no parece una cifra real.")
 
         async with self._session() as session:
             user = await self._user(session, user_id)
@@ -256,23 +318,43 @@ class NutritionTools:
             moment = resolve_moment(when, zone, self._now())
 
             services = self._services(session)
-            exercise = await services.exercises.create_exercise(
+            calories_given = _two(calories) if calories is not None else None
+            earlier = await services.exercises.list_exercises(
+                user, local_log_date(moment, user.timezone)
+            )
+            twin = next(
+                (
+                    e
+                    for e in earlier
+                    if _just_saved(e.created_at)
+                    and abs(e.performed_at - naive_utc(moment)) <= RETRY_WINDOW
+                    and e.activity_name.casefold() == activity.strip().casefold()
+                    and e.duration_minutes == duration_minutes
+                    and e.confirmed_calories == calories_given
+                ),
+                None,
+            )
+            exercise = twin or await services.exercises.create_exercise(
                 user,
                 NewExercise(
                     activity_name=activity,
                     duration_minutes=duration_minutes,
                     intensity=intensity,
                     performed_at=moment,
-                    confirmed_calories=_two(calories) if calories is not None else None,
+                    confirmed_calories=calories_given,
                     notes=notes,
                     source=ExerciseSource.DEVICE if from_device else ExerciseSource.MANUAL,
+                    calories_kind=calories_kind,
+                    steps=steps,
                 ),
             )
             day = await self._day(
                 session, user, local_log_date(exercise.performed_at, user.timezone)
             )
 
-        return {"saved": _exercise_view(exercise, zone), "day": day}
+        return _with_retry_note(
+            {"saved": _exercise_view(exercise, zone), "day": day}, twin is not None
+        )
 
     async def log_daily_activity(
         self,
@@ -346,6 +428,64 @@ class NutritionTools:
             "day": day,
         }
 
+    async def log_weight(
+        self,
+        user_id: UUID,
+        weight_kg: Decimal,
+        when: str | None = None,
+        notes: str | None = None,
+    ) -> dict[str, Any]:
+        """Record a weigh-in, replacing any other on that day.
+
+        One reading a day is what the trend uses anyway, and replacing makes a
+        corrected or retried reading harmless.
+        """
+        if not MIN_WEIGHT_KG <= weight_kg <= MAX_WEIGHT_KG:
+            raise ToolInputError(f"{weight_kg} kg no parece un peso real.")
+
+        async with self._session() as session:
+            user = await self._user(session, user_id)
+            zone = _zone(user)
+            moment = resolve_moment(when, zone, self._now())
+            log_date = moment.date()
+            weights = self._services(session).weights
+
+            replaced = [
+                entry
+                for entry in await weights.list_entries(user)
+                if local_log_date(entry.measured_at, user.timezone) == log_date
+            ]
+            for entry in replaced:
+                await weights.delete_entry(user, entry.id)
+            await session.flush()
+            entry = await weights.record(
+                user, NewWeightEntry(weight_kg=weight_kg, measured_at=moment, notes=notes)
+            )
+            await session.flush()
+            history = await weights.history(user)
+
+        projection = history.projection
+        return {
+            "saved": {
+                "id": str(entry.id),
+                "date": log_date.isoformat(),
+                "time": _clock(entry.measured_at, zone),
+                "weight_kg": _number(entry.weight_kg, "0.01"),
+            },
+            "replaced_previous": bool(replaced),
+            "trend": {
+                # The smoothed line, which moves with fat rather than with water.
+                "trend_kg": _number(history.latest_trend_kg, "0.01"),
+                "change_7_days_kg": _number(history.change_7_days_kg, "0.01"),
+                "change_30_days_kg": _number(history.change_30_days_kg, "0.01"),
+                "kg_per_week": (
+                    _number(projection.kg_per_week, "0.01") if projection is not None else None
+                ),
+                "target_weight_kg": _number(history.target_weight_kg, "0.01"),
+                "readings": len(history.points),
+            },
+        }
+
     async def save_recipe(
         self,
         user_id: UUID,
@@ -407,7 +547,8 @@ class NutritionTools:
 
             zone = _zone(user)
             moment = resolve_moment(when, zone, self._now())
-            meal = await services.meals.create_meal(
+            meal, retried = await self._save_meal(
+                session,
                 user,
                 NewMeal(
                     meal_type=meal_type or meal_type_at(moment.time()),
@@ -419,11 +560,14 @@ class NutritionTools:
             )
             day = await self._day(session, user, local_log_date(meal.eaten_at, user.timezone))
 
-        return {
-            "saved": _meal_view(meal, zone),
-            "type_chosen_by": "you" if meal_type is not None else "time of day",
-            "day": day,
-        }
+        return _with_retry_note(
+            {
+                "saved": _meal_view(meal, zone),
+                "type_chosen_by": "you" if meal_type is not None else "time of day",
+                "day": day,
+            },
+            retried,
+        )
 
     async def delete_recipe(self, user_id: UUID, name: str) -> dict[str, Any]:
         async with self._session() as session:
@@ -477,6 +621,245 @@ class NutritionTools:
             await session.flush()
             return {"deleted": exercise_id, "day": await self._day(session, user, log_date)}
 
+    async def update_meal(
+        self,
+        user_id: UUID,
+        meal_id: str,
+        when: str | None = None,
+        meal_type: MealType | None = None,
+        notes: str | None = None,
+        items: list[FoodItem] | None = None,
+        add_items: list[FoodItem] | None = None,
+        remove_item_names: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Change a meal in place: same id, only what was passed changes.
+
+        notes=None keeps the note and an empty one deletes it.
+        """
+        if items is not None and add_items is not None:
+            raise ToolInputError(
+                "Pasa items (sustituye la lista entera) o add_items (añade), no los dos."
+            )
+        if items is not None and not items:
+            raise ToolInputError("items vacío dejaría la comida sin nada; bórrala con delete_meal.")
+        if items is not None and remove_item_names:
+            raise ToolInputError(
+                "items ya sustituye la lista entera; remove_item_names va con add_items."
+            )
+        _check_macros([*(items or []), *(add_items or [])])
+
+        async with self._session() as session:
+            user = await self._user(session, user_id)
+            zone = _zone(user)
+            meals = self._services(session).meals
+            try:
+                meal = await meals.get_meal(user, _uuid(meal_id))
+            except MealNotFoundError as error:
+                raise ToolInputError(f"No hay ninguna comida {meal_id} (mira get_day).") from error
+            old_date = local_log_date(meal.eaten_at, user.timezone)
+
+            new_items: list[NewMealItem] | None = None
+            if items is not None or add_items is not None or remove_item_names:
+                if items is not None:
+                    kept = [_to_new_item(item) for item in items]
+                else:
+                    # Remove from what was there before adding, so a food can be
+                    # swapped for a new one of the same name in a single call.
+                    stored = [_stored_item(item) for item in meal.items]
+                    kept = _without(stored, remove_item_names or [])
+                kept += [_to_new_item(item) for item in add_items or []]
+                if not kept:
+                    raise ToolInputError(
+                        "Así la comida se quedaría sin nada; bórrala con delete_meal."
+                    )
+                new_items = kept
+
+            moment = None
+            if when is not None and when.strip():
+                moment = self._moment_on(when, zone, old_date)
+
+            await meals.update_meal(
+                user,
+                meal.id,
+                MealChanges(
+                    meal_type=meal_type,
+                    eaten_at=moment,
+                    notes=notes,
+                    notes_provided=notes is not None,
+                    items=new_items,
+                ),
+            )
+            await session.flush()
+            new_date = local_log_date(meal.eaten_at, user.timezone)
+            result: dict[str, Any] = {
+                "saved": _meal_view(meal, zone),
+                "day": await self._day(session, user, new_date),
+            }
+            if new_date != old_date:
+                result["previous_day"] = await self._day(session, user, old_date)
+        return result
+
+    async def set_day_status(
+        self, user_id: UUID, day: str, complete: bool, note: str | None = None
+    ) -> dict[str, Any]:
+        async with self._session() as session:
+            user = await self._user(session, user_id)
+            log_date = resolve_day(day, _zone(user), self._now())
+            await self._services(session).status.mark(user, log_date, complete, note)
+            await session.flush()
+            return {"day": await self._day(session, user, log_date)}
+
+    async def read_range(
+        self,
+        user_id: UUID,
+        start: str | None = None,
+        end: str | None = None,
+        week: str | None = None,
+    ) -> dict[str, Any]:
+        """One row a day and the period's totals and averages, without each meal."""
+        async with self._session() as session:
+            user = await self._user(session, user_id)
+            zone = _zone(user)
+            now = self._now()
+            if week is not None and week.strip():
+                if start or end:
+                    raise ToolInputError("Usa week o from/to, no los dos.")
+                first, last = resolve_week(week, zone, now)
+            else:
+                if start is None or not start.strip():
+                    raise ToolInputError("Di desde qué día (from) o qué semana (week).")
+                first, last = resolve_day(start, zone, now), resolve_day(end, zone, now)
+            if first > last:
+                raise ToolInputError(f"{first.isoformat()} va después de {last.isoformat()}.")
+            if (last - first).days + 1 > MAX_RANGE_DAYS:
+                raise ToolInputError(f"Como mucho {MAX_RANGE_DAYS} días de una vez.")
+
+            rows = []
+            day = first
+            while day <= last:
+                rows.append(_range_row(await self._day_parts(session, user, day)))
+                day += timedelta(days=1)
+
+        return {"from": first.isoformat(), "to": last.isoformat(), **_range_summary(rows)}
+
+    async def log_recipe_batch(
+        self,
+        user_id: UUID,
+        recipe_name: str,
+        times: list[str],
+        servings: Decimal = Decimal("1"),
+        days: list[str] | None = None,
+        start: str | None = None,
+        end: str | None = None,
+        weekdays: list[int] | None = None,
+        skip_if_exists: bool = True,
+    ) -> dict[str, Any]:
+        """The same kept dish at the same hours on several days, all or nothing."""
+        if days and (start or end):
+            raise ToolInputError("Pasa days o from/to, no los dos.")
+        if not times:
+            raise ToolInputError("Di al menos una hora en times.")
+        if any(not 1 <= weekday <= 7 for weekday in weekdays or []):
+            raise ToolInputError("weekdays va de 1 (lunes) a 7 (domingo).")
+        clocks = sorted({parse_clock(text) for text in times})
+
+        async with self._session() as session:
+            user = await self._user(session, user_id)
+            zone = _zone(user)
+            now = self._now()
+            services = self._services(session)
+
+            if days:
+                chosen = sorted({resolve_day(text, zone, now) for text in days})
+            elif start:
+                first, last = resolve_day(start, zone, now), resolve_day(end, zone, now)
+                if first > last:
+                    raise ToolInputError(f"{first.isoformat()} va después de {last.isoformat()}.")
+                chosen = [first + timedelta(days=n) for n in range((last - first).days + 1)]
+            else:
+                raise ToolInputError("Di los días: days, o from y to.")
+            if weekdays:
+                chosen = [day for day in chosen if day.isoweekday() in weekdays]
+            if not chosen:
+                raise ToolInputError("Con esos filtros no queda ningún día.")
+            if len(chosen) * len(clocks) > MAX_BATCH_MEALS:
+                raise ToolInputError(
+                    f"Saldrían {len(chosen) * len(clocks)} comidas; como mucho "
+                    f"{MAX_BATCH_MEALS} por llamada. Pártelo en rangos más cortos."
+                )
+
+            recipe = await self._recipe(services.recipes, user.id, recipe_name)
+            try:
+                portion, _ = portion_of(recipe, servings, None)
+            except PortionError as error:
+                raise ToolInputError(str(error)) from error
+
+            # Days and hours are sorted, so the last serving is the one that could be ahead.
+            latest = datetime.combine(chosen[-1], clocks[-1], tzinfo=zone)
+            if latest > now.astimezone(zone) + FUTURE_TOLERANCE:
+                raise ToolInputError(
+                    f"{latest.strftime('%Y-%m-%d %H:%M')} todavía no ha llegado. "
+                    "No se ha guardado nada."
+                )
+
+            created: list[dict[str, Any]] = []
+            skipped: list[dict[str, Any]] = []
+            for day in chosen:
+                existing = await services.meals.list_meals(user, day)
+                for clock in clocks:
+                    moment = datetime.combine(day, clock, tzinfo=zone)
+                    slot = {"day": day.isoformat(), "time": clock.strftime("%H:%M")}
+                    twin = _same_serving(existing, recipe.name, naive_utc(moment))
+                    if skip_if_exists and twin is not None:
+                        skipped.append({**slot, "existing_id": str(twin.id)})
+                        continue
+                    meal = await services.meals.create_meal(
+                        user,
+                        NewMeal(
+                            meal_type=meal_type_at(clock),
+                            eaten_at=moment,
+                            items=[portion],
+                            source=MealSource.PHOTO_AI,
+                        ),
+                    )
+                    existing.append(meal)
+                    created.append({**slot, "id": str(meal.id)})
+
+        return {
+            "recipe": recipe.name,
+            "created": created,
+            "skipped": skipped,
+            "created_count": len(created),
+            "skipped_count": len(skipped),
+            "kcal_added": _number(portion.kcal * len(created)),
+        }
+
+    async def _save_meal(
+        self, session: AsyncSession, user: User, data: NewMeal
+    ) -> tuple[Meal, bool]:
+        """Create the meal, unless it is a retry of one saved a moment ago."""
+        meals = self._services(session).meals
+        eaten_at = naive_utc(data.eaten_at)
+        wanted = _signature(data.items)
+        for meal in await meals.list_meals(user, local_log_date(eaten_at, user.timezone)):
+            if (
+                _just_saved(meal.created_at)
+                and abs(meal.eaten_at - eaten_at) <= RETRY_WINDOW
+                and _signature([_stored_item(item) for item in meal.items]) == wanted
+            ):
+                return meal, True
+        return await meals.create_meal(user, data), False
+
+    def _moment_on(self, text: str, zone: ZoneInfo, log_date: date) -> datetime:
+        """A new time for something already on a day: a bare "HH:MM" keeps that day."""
+        cleaned = text.strip()
+        if len(cleaned) <= 5 and ":" in cleaned:
+            moment = datetime.combine(log_date, parse_clock(cleaned), tzinfo=zone)
+            if moment > self._now().astimezone(zone) + FUTURE_TOLERANCE:
+                raise ToolInputError(f"«{text}» de ese día está en el futuro.")
+            return moment
+        return resolve_moment(cleaned, zone, self._now())
+
     # ------------------------------------------------------------------ helpers
     def _now(self) -> datetime:
         return utc_now().replace(tzinfo=ZoneInfo("UTC"))
@@ -512,6 +895,8 @@ class NutritionTools:
             profiles=ProfileService(profiles),
             sleep=SleepService(SQLAlchemySleepRepository(session)),
             recipes=RecipeService(SQLAlchemyRecipeRepository(session)),
+            status=DayStatusService(daily_logs),
+            weights=WeightService(SQLAlchemyWeightRepository(session), profiles),
         )
 
     @staticmethod
@@ -522,8 +907,10 @@ class NutritionTools:
         return user
 
     async def _day(self, session: AsyncSession, user: User, log_date: date) -> dict[str, Any]:
+        return _day_view(await self._day_parts(session, user, log_date), _zone(user))
+
+    async def _day_parts(self, session: AsyncSession, user: User, log_date: date) -> _DayParts:
         services = self._services(session)
-        zone = _zone(user)
         profile = await services.profiles.get_profile(user)
         summary = await summarise_day(
             user, log_date, services.meals, services.exercises, services.activity, profile
@@ -533,7 +920,21 @@ class NutritionTools:
             await services.exercises.list_exercises(user, log_date), key=lambda e: e.performed_at
         )
         night = await services.sleep.night_of(user, log_date)
-        return _day_view(summary, meals, exercises, night, zone)
+        today = self._now().astimezone(_zone(user)).date()
+        status = await services.status.of(user, log_date, meals, today)
+        weight = await self._weight_on(services.weights, user, log_date)
+        return _DayParts(
+            summary, meals, exercises, night, status, over=log_date < today, weight_kg=weight
+        )
+
+    @staticmethod
+    async def _weight_on(weights: WeightService, user: User, log_date: date) -> Decimal | None:
+        readings = [
+            entry
+            for entry in await weights.list_entries(user)
+            if local_log_date(entry.measured_at, user.timezone) == log_date
+        ]
+        return readings[-1].weight_kg if readings else None
 
 
 # ---------------------------------------------------------------------- views
@@ -565,6 +966,60 @@ def _to_new_item(item: FoodItem) -> NewMealItem:
         carbohydrates_g=item.carbohydrates_g,
         alcohol_g=item.alcohol_g,
     )
+
+
+def _stored_item(item: MealItem) -> NewMealItem:
+    return NewMealItem(
+        name=item.name,
+        quantity=item.quantity,
+        unit=item.unit,
+        kcal=item.kcal,
+        protein_g=item.protein_g,
+        fat_g=item.fat_g,
+        carbohydrates_g=item.carbohydrates_g,
+        alcohol_g=item.alcohol_g,
+    )
+
+
+def _without(items: list[NewMealItem], names: list[str]) -> list[NewMealItem]:
+    """Drop the foods named; a name that is not there is a mistake, not a no-op."""
+    wanted = {name.strip().casefold() for name in names if name.strip()}
+    present = {item.name.strip().casefold() for item in items}
+    missing = [name for name in names if name.strip().casefold() not in present]
+    if missing:
+        known = ", ".join(f"«{item.name}»" for item in items)
+        raise ToolInputError(
+            f"No hay {', '.join(f'«{m}»' for m in missing)} en esa comida. Tiene: {known}."
+        )
+    return [item for item in items if item.name.strip().casefold() not in wanted]
+
+
+def _same_serving(meals: list[Meal], dish: str, moment: datetime) -> Meal | None:
+    for meal in meals:
+        close = abs(meal.eaten_at - moment) <= SAME_SERVING_WINDOW
+        if close and any(item.name == dish for item in meal.items):
+            return meal
+    return None
+
+
+def _signature(items: list[NewMealItem]) -> list[tuple[str, Decimal, Decimal]]:
+    return sorted(
+        (item.name.strip().casefold(), item.quantity.normalize(), item.kcal.normalize())
+        for item in items
+    )
+
+
+def _just_saved(created_at: datetime) -> bool:
+    # Against the real clock, as created_at is: this is about when the request
+    # arrived, not about the time the food was eaten.
+    return utc_now() - created_at <= RETRY_WINDOW
+
+
+def _with_retry_note(result: dict[str, Any], retried: bool) -> dict[str, Any]:
+    if retried:
+        result["already_saved"] = True
+        result["note"] = RETRY_NOTE
+    return result
 
 
 def _uuid(value: str) -> UUID:
@@ -605,6 +1060,10 @@ def _exercise_view(exercise: Exercise, zone: ZoneInfo) -> dict[str, Any]:
         "intensity": exercise.intensity.value,
         "kcal": _number(counted),
         "kcal_from": "you" if exercise.confirmed_calories is not None else "estimate",
+        "kcal_kind": (
+            exercise.calories_kind.value if exercise.confirmed_calories is not None else "total"
+        ),
+        "steps": exercise.steps,
     }
 
 
@@ -649,16 +1108,19 @@ def _night_view(night: SleptNight, zone: ZoneInfo) -> dict[str, Any]:
     }
 
 
-def _day_view(
-    summary: DailySummaryResponse,
-    meals: list[Meal],
-    exercises: list[Exercise],
-    night: SleptNight | None,
-    zone: ZoneInfo,
-) -> dict[str, Any]:
+def _balance_counts(parts: _DayParts) -> bool:
+    """Only a finished day with everything eaten written down has a balance worth giving."""
+    return parts.over and parts.status.complete is True
+
+
+def _day_view(parts: _DayParts, zone: ZoneInfo) -> dict[str, Any]:
+    summary, meals, exercises, night = parts.summary, parts.meals, parts.exercises, parts.night
     view: dict[str, Any] = {
         "date": summary.log_date.isoformat(),
-        "day_is_over": summary.is_complete,
+        "day_is_over": parts.over,
+        "complete": parts.status.complete,
+        "complete_source": parts.status.source,
+        "note": parts.status.note,
         "eaten": {
             "kcal": _number(summary.total_kcal),
             "protein_g": _number(summary.protein_g),
@@ -669,10 +1131,16 @@ def _day_view(
         "meals": [_meal_view(meal, zone) for meal in meals],
         "exercises": [_exercise_view(exercise, zone) for exercise in exercises],
         "night_before": _night_view(night, zone) if night is not None else None,
+        "weight_kg": _number(parts.weight_kg, "0.01"),
         "steps": summary.steps,
+        "steps_in_training": summary.steps_in_training,
+        "steps_for_daily_living": summary.steps_for_daily_living,
         "distance_km": _number(summary.distance_km, "0.01"),
         "device_kcal": _number(summary.device_kcal),
     }
+
+    if summary.steps_warning is not None:
+        view["steps_warning"] = summary.steps_warning
 
     if summary.balance_status != "estimated":
         view["balance"] = (
@@ -687,10 +1155,109 @@ def _day_view(
         "training_above_resting_kcal": _number(summary.exercise_above_resting_kcal),
         "total_kcal": _number(summary.total_expenditure_kcal),
     }
-    if summary.is_complete:
+    if parts.over:
         # Only a finished day has a deficit; a running one has not spent it all yet.
-        view["balance_kcal"] = _number(summary.balance_kcal)
+        # Nor does a day with meals missing: that would be a gap, not a deficit.
+        if _balance_counts(parts):
+            view["balance_kcal"] = _number(summary.balance_kcal)
+        else:
+            view["balance_kcal"] = None
+            view["balance_hint"] = "día incompleto"
     if summary.daily_target_kcal is not None:
         view["daily_target_kcal"] = _number(summary.daily_target_kcal)
         view["remaining_kcal"] = _number(summary.remaining_kcal)
     return view
+
+
+# ---------------------------------------------------------------------- range
+_FOOD_FIELDS = ("eaten_kcal", "protein_g", "fat_g", "carbohydrates_g", "alcohol_g")
+_SUMMED_FIELDS = (
+    *_FOOD_FIELDS,
+    "spent_kcal",
+    "balance_kcal",
+    "steps",
+    "training_minutes",
+    "training_kcal",
+    "sleep_hours",
+    "meals_count",
+)
+
+
+def _range_row(parts: _DayParts) -> dict[str, Any]:
+    summary = parts.summary
+    estimated = summary.balance_status == "estimated"
+    return {
+        "date": summary.log_date.isoformat(),
+        "eaten_kcal": _number(summary.total_kcal),
+        "protein_g": _number(summary.protein_g),
+        "fat_g": _number(summary.fat_g),
+        "carbohydrates_g": _number(summary.carbohydrates_g),
+        "alcohol_g": _number(summary.alcohol_g),
+        "spent_kcal": _number(summary.total_expenditure_kcal) if estimated else None,
+        "balance_kcal": _number(summary.balance_kcal) if _balance_counts(parts) else None,
+        "steps": summary.steps,
+        "training_minutes": sum(exercise.duration_minutes for exercise in parts.exercises),
+        # What the training added to the day's expenditure, as in get_day.
+        "training_kcal": _number(
+            summary.exercise_above_resting_kcal if estimated else summary.exercise_kcal
+        ),
+        "sleep_hours": _number(parts.night.hours, "0.01") if parts.night is not None else None,
+        "meals_count": len(parts.meals),
+        "weight_kg": _number(parts.weight_kg, "0.01"),
+        "complete": parts.status.complete,
+        "complete_source": parts.status.source,
+        "note": parts.status.note,
+    }
+
+
+def _range_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    complete_rows = [row for row in rows if row["complete"] is True]
+
+    def total(field: str, among: list[dict[str, Any]]) -> float | int | None:
+        values = [row[field] for row in among if row[field] is not None]
+        if not values:
+            return None
+        added = sum((Decimal(str(value)) for value in values), Decimal("0"))
+        return _number(added, "0.01" if field == "sleep_hours" else "1")
+
+    def average(field: str, among: list[dict[str, Any]]) -> float | int | None:
+        values = [row[field] for row in among if row[field] is not None]
+        if not values:
+            return None
+        mean = sum((Decimal(str(value)) for value in values), Decimal("0")) / len(values)
+        return _number(mean, "0.01" if field in {"sleep_hours", "weight_kg"} else "1")
+
+    # Food and balance only mean something over days where everything eaten was
+    # written down; steps and sleep over the days that have them.
+    averages = {field: average(field, complete_rows) for field in (*_FOOD_FIELDS, "balance_kcal")}
+    by_day = ("steps", "sleep_hours", "spent_kcal", "training_minutes", "training_kcal")
+    averages["weight_kg"] = average("weight_kg", rows)
+    averages |= {field: average(field, rows) for field in (*by_day, "meals_count")}
+
+    weighed = [row for row in rows if row["weight_kg"] is not None]
+    return {
+        "days": rows,
+        "totals": {field: total(field, rows) for field in _SUMMED_FIELDS},
+        "weight": {
+            "first_kg": weighed[0]["weight_kg"] if weighed else None,
+            "last_kg": weighed[-1]["weight_kg"] if weighed else None,
+            "change_kg": (
+                _number(
+                    Decimal(str(weighed[-1]["weight_kg"])) - Decimal(str(weighed[0]["weight_kg"])),
+                    "0.01",
+                )
+                if len(weighed) >= 2
+                else None
+            ),
+        },
+        "averages": averages,
+        "averages_note": (
+            "Comida y balance: media de los días completos. Pasos, sueño, peso y gasto: de los "
+            "días con dato. Entreno y comidas: de todos los días."
+        ),
+        "counts": {
+            "days": len(rows),
+            "complete_days": len(complete_rows),
+            "training_days": sum(1 for row in rows if row["training_minutes"] > 0),
+        },
+    }

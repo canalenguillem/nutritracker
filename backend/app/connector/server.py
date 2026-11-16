@@ -23,7 +23,7 @@ from starlette.applications import Starlette
 from app.connector.oauth import NutriTrackOAuthProvider
 from app.connector.tools import FoodItem, NutritionTools, ToolInputError
 from app.core.config import Settings
-from app.models.enums import ExerciseIntensity, MealType, SleepQuality
+from app.models.enums import CaloriesKind, ExerciseIntensity, MealType, SleepQuality
 
 INSTRUCTIONS = """\
 Conector de NutriTrack, el diario de comida, ejercicio, pasos y sueño de la persona, con sus
@@ -44,7 +44,11 @@ EJERCICIO Y PASOS (captura de Google Fit, del reloj, o una descripción):
 - `log_daily_activity` con los pasos del día (y distancia y kcal de la app si salen). Sustituye
   lo que hubiera ese día, así que una captura posterior corrige la anterior.
 - `log_exercise` por cada entrenamiento (gimnasio, bici, correr, nadar, pádel…), con
-  from_device=true si sale de la app y calories con la cifra que muestre la app.
+  from_device=true si sale de la app y calories con la cifra que muestre la app. Si la app
+  muestra dos cifras, pasa la total con calories_kind="total" o la activa con
+  calories_kind="active"; no confundas una con otra. Si el reloj da los pasos de la sesión,
+  pásalos en steps; la app los descuenta de los del día. En log_daily_activity pon siempre el
+  total del reloj tal cual, sin restar nada.
 - NO registres los paseos como ejercicio cuando hay pasos: los pasos ya los cuentan.
 - Antes de registrar desde una captura, mira con `get_day` lo que ya hay ese día para no
   duplicar un entrenamiento.
@@ -54,6 +58,11 @@ SUEÑO (captura del reloj o «me acosté a las…»):
   que termina y sustituye a la que hubiera para esa mañana. quality solo si la persona la dice.
   Las fases (profundo, ligero, despertares) y el tiempo dormido que dé el reloj van en notes.
 
+PESO (foto de la báscula o «peso 107,2»):
+- `log_weight` con los kilos. Uno por día: otro el mismo día sustituye al anterior. Si no dicen
+  la hora, no la pongas. Comenta la tendencia (trend_kg, change_7_days_kg), no la cifra suelta:
+  el peso de un día sube y baja con el agua.
+
 RECETAS (platos que se repiten: «guarda mi pollo al curry»):
 - `save_recipe` con los ingredientes EN CRUDO, sus kcal y macros, y cuántas raciones salen.
   Si la persona pesa el plato ya hecho, pon cooked_weight_g: solo así se puede apuntar en gramos.
@@ -61,8 +70,24 @@ RECETAS (platos que se repiten: «guarda mi pollo al curry»):
 - Al comer un plato guardado, `log_recipe` con el nombre y servings o grams. No recalcules nada:
   la app reparte las cifras. Lo que se coma aparte (pan, postre) va en extra_items.
 - Antes de estimar un plato desde cero, si te suena a algo habitual, mira `list_recipes`.
+- Un hábito fijo en varios días (el café de las 7 y las 10 de lunes a viernes) va en UNA
+  llamada a `log_recipe_batch`, no en una por comida. Guarda antes el hábito como receta.
 
-CORREGIR: `get_day` da los ids; borra con `delete_meal`/`delete_exercise` y vuelve a registrar.
+ERRORES: si una herramienta da error de red o de servidor («Bad Gateway», timeout), puede que
+sí se guardara. Mira `get_day` antes de repetirla. Si la repites enseguida con lo mismo, no se
+duplica: la respuesta trae already_saved=true.
+
+CORREGIR: `get_day` da los ids. Para cambiar la hora, el tipo, la nota o los alimentos de una
+comida usa `update_meal` (conserva la id). Los ejercicios se borran con `delete_exercise` y se
+vuelven a registrar.
+
+VARIOS DÍAS: para comparar semanas o ver una tendencia usa `get_range` (una fila por día, con
+totales y medias), no un `get_day` por día.
+
+DÍAS INCOMPLETOS: un día pasado sin comida y cena apuntadas, o con menos de 3 comidas, cuenta
+como incompleto y no tiene balance (balance_kcal null): es un hueco, no un déficit. Si la
+persona dice que un día está completo o que le faltan cosas, márcalo con `set_day_status`.
+Las medias de comida y balance de `get_range` solo usan los días completos.
 
 El balance es una estimación. Un día que no ha terminado no tiene déficit todavía: habla de lo
 que queda por comer (remaining_kcal), no de déficit. No des consejos médicos ni dietas.
@@ -187,8 +212,33 @@ def build_connector(
             bool, Field(description="True si lo lees de una app o reloj.")
         ] = False,
         notes: Annotated[str | None, Field(max_length=2000)] = None,
+        calories_kind: Annotated[
+            Literal["total", "active"],
+            Field(
+                description=(
+                    "Qué cifra es calories: «total» (con el reposo de esos minutos) o «active» "
+                    "(solo lo que sumó el esfuerzo)."
+                )
+            ),
+        ] = "total",
+        steps: Annotated[
+            int | None,
+            Field(
+                ge=0,
+                le=200_000,
+                description="Pasos durante la sesión, si el reloj los da. Se descuentan del día.",
+            ),
+        ] = None,
     ) -> dict[str, Any]:
-        """Guarda un entrenamiento. Sin calories, el gasto se estima por METs y el peso."""
+        """Guarda un entrenamiento. Sin calories, el gasto se estima por METs y el peso.
+
+        Si la app muestra dos cifras, pasa la total con calories_kind=total o la activa con
+        calories_kind=active. Si el reloj da los pasos de la sesión, pásalos en steps; la app
+        los descuenta de los del día (no los restes tú en log_daily_activity).
+        Ejemplo: Redmi Watch, fitboxing de 51 min, «546 activas / 625 totales», 2.100 pasos →
+        activity="Fitboxing", duration_minutes=51, intensity="high", calories=546,
+        calories_kind="active", steps=2100, from_device=true.
+        """
         return await _run(
             tools.log_exercise(
                 _user_id(),
@@ -199,6 +249,8 @@ def build_connector(
                 when=when,
                 notes=notes,
                 from_device=from_device,
+                calories_kind=CaloriesKind(calories_kind),
+                steps=steps,
             )
         )
 
@@ -214,8 +266,10 @@ def build_connector(
     ) -> dict[str, Any]:
         """Guarda los pasos de un día, sustituyendo los que hubiera.
 
-        Con pasos, el gasto de la vida diaria se calcula con ellos en lugar del nivel de
-        actividad del perfil.
+        Pasa el total del reloj tal cual, entrenos incluidos: los pasos que un ejercicio
+        trae en steps se descuentan solos. Con pasos, el gasto de la vida diaria se calcula con
+        ellos en lugar del nivel de actividad del perfil.
+        Ejemplo: log_daily_activity(steps=13536, day="hoy", distance_km=9.8).
         """
         return await _run(
             tools.log_daily_activity(
@@ -250,6 +304,20 @@ def build_connector(
                 notes=notes,
             )
         )
+
+    @server.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=True))
+    async def log_weight(
+        weight_kg: Annotated[float, Field(ge=25, le=350, description="Kilos de la báscula.")],
+        when: When = None,
+        notes: Annotated[str | None, Field(max_length=500)] = None,
+    ) -> dict[str, Any]:
+        """Guarda un pesaje y devuelve la tendencia. Uno por día: otro ese día lo sustituye.
+
+        get_day y get_range muestran el peso de cada día.
+        Ejemplo: log_weight(weight_kg=107.2) o log_weight(weight_kg=106.8, when="07:05",
+        notes="en ayunas").
+        """
+        return await _run(tools.log_weight(_user_id(), _decimal(weight_kg), when=when, notes=notes))
 
     @server.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=True))
     async def save_recipe(
@@ -324,6 +392,150 @@ def build_connector(
     async def get_day(day: Day = None) -> dict[str, Any]:
         """Lo registrado un día: comidas, ejercicios (con ids), noche anterior, pasos y balance."""
         return await _run(tools.read_day(_user_id(), day))
+
+    @server.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=True))
+    async def update_meal(
+        meal_id: Annotated[str, Field(description="La id, sale de get_day.")],
+        when: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "Nueva hora: «HH:MM» la deja en el mismo día; «AAAA-MM-DDTHH:MM» la mueve "
+                    "de día."
+                )
+            ),
+        ] = None,
+        meal_type: MealKind | None = None,
+        notes: Annotated[
+            str | None, Field(max_length=2000, description="Nueva nota; «» la borra.")
+        ] = None,
+        items: Annotated[
+            list[Food] | None,
+            Field(max_length=40, description="Sustituye la lista entera de alimentos."),
+        ] = None,
+        add_items: Annotated[
+            list[Food] | None,
+            Field(max_length=40, description="Añade alimentos sin tocar los que hay."),
+        ] = None,
+        remove_item_names: Annotated[
+            list[str] | None,
+            Field(
+                max_length=40,
+                description=(
+                    "Quita alimentos de los que ya había, por su nombre. Se aplica antes de "
+                    "add_items, así que sirve para cambiar un alimento por otro del mismo nombre."
+                ),
+            ),
+        ] = None,
+    ) -> dict[str, Any]:
+        """Cambia una comida ya guardada sin borrarla: misma id, solo cambia lo que pases.
+
+        items no va con add_items ni con remove_item_names. Los alimentos nuevos tienen que
+        cuadrar como en log_meal; si algo falla no cambia nada. Si cambia de día, devuelve
+        también el anterior.
+        Ejemplos: update_meal(meal_id="…", when="12:50") mueve la comida a las 12:50.
+        update_meal(meal_id="…", remove_item_names=["Carne de kebab de pollo"],
+        add_items=[{"name": "Carne de kebab de pollo", "quantity": 90, …}, …]) cambia el
+        alimento por el nuevo.
+        """
+        return await _run(
+            tools.update_meal(
+                _user_id(),
+                meal_id,
+                when=when,
+                meal_type=MealType(meal_type) if meal_type else None,
+                notes=notes,
+                items=[_food_item(food) for food in items] if items is not None else None,
+                add_items=(
+                    [_food_item(food) for food in add_items] if add_items is not None else None
+                ),
+                remove_item_names=remove_item_names,
+            )
+        )
+
+    @server.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=True))
+    async def set_day_status(
+        day: Annotated[str, Field(description="«AAAA-MM-DD», «hoy» o «ayer».")],
+        complete: Annotated[
+            bool, Field(description="true si está apuntado todo lo que se comió ese día.")
+        ],
+        note: Annotated[
+            str | None, Field(max_length=500, description="P. ej. «reconstruido de memoria».")
+        ] = None,
+    ) -> dict[str, Any]:
+        """Marca un día como completo o incompleto. Manda sobre lo que se deduce de las comidas.
+
+        Un día incompleto no tiene balance ni entra en las medias de comida de get_range.
+        Ejemplo: set_day_status(day="2026-11-03", complete=false, note="solo los cafés").
+        """
+        return await _run(tools.set_day_status(_user_id(), day, complete, note))
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    async def get_range(
+        from_day: Annotated[
+            str | None, Field(description="Primer día: «AAAA-MM-DD», «hoy» o «ayer».")
+        ] = None,
+        to_day: Annotated[
+            str | None, Field(description="Último día; por defecto hoy. Hasta 31 días.")
+        ] = None,
+        week: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "En lugar de from_day/to_day: «esta», «pasada» o un día cualquiera de la "
+                    "semana (de lunes a domingo)."
+                )
+            ),
+        ] = None,
+    ) -> dict[str, Any]:
+        """Resumen de varios días: una fila por día, totales, medias y recuentos.
+
+        Sin el detalle de cada comida (para eso, get_day). training_kcal es lo que el entreno
+        sumó al gasto. Las medias de comida y balance usan solo los días completos.
+        Ejemplo: get_range(week="pasada").
+        """
+        return await _run(tools.read_range(_user_id(), from_day, to_day, week))
+
+    @server.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=True))
+    async def log_recipe_batch(
+        recipe: Annotated[str, Field(min_length=1, max_length=180, description="Receta guardada.")],
+        times: Annotated[
+            list[str], Field(min_length=1, max_length=12, description="Horas «HH:MM».")
+        ],
+        servings: Annotated[float, Field(gt=0, le=100)] = 1,
+        days: Annotated[
+            list[str] | None, Field(max_length=62, description="Días sueltos, «AAAA-MM-DD».")
+        ] = None,
+        from_day: Annotated[str | None, Field(description="O un rango: primer día.")] = None,
+        to_day: Annotated[str | None, Field(description="Último día; por defecto hoy.")] = None,
+        weekdays: Annotated[
+            list[int] | None,
+            Field(max_length=7, description="Filtra los días: 1 = lunes … 7 = domingo."),
+        ] = None,
+        skip_if_exists: Annotated[
+            bool,
+            Field(description="No duplica si ya está esa receta ese día a esa hora (±30 min)."),
+        ] = True,
+    ) -> dict[str, Any]:
+        """Apunta una receta guardada a las mismas horas en varios días, en una sola llamada.
+
+        Una comida por cada hora y día, hasta 62. Si algo falla no se guarda nada. Ejemplo:
+        recipe="Café con nata", from_day="2026-11-02", to_day="2026-11-06",
+        weekdays=[1,2,3,4,5], times=["07:00","10:00"] → 10 comidas.
+        """
+        return await _run(
+            tools.log_recipe_batch(
+                _user_id(),
+                recipe,
+                times,
+                servings=_decimal(servings),
+                days=days,
+                start=from_day,
+                end=to_day,
+                weekdays=weekdays,
+                skip_if_exists=skip_if_exists,
+            )
+        )
 
     @server.tool(annotations=ToolAnnotations(destructiveHint=True))
     async def delete_meal(meal_id: str) -> dict[str, Any]:

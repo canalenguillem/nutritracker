@@ -27,7 +27,7 @@ from app.connector.tools import (
 )
 from app.main import create_app
 from app.models.base import Base
-from app.models.enums import ExerciseIntensity, MealType
+from app.models.enums import CaloriesKind, ExerciseIntensity, MealType
 from app.models.user import User, UserProfile
 
 PUBLIC_URL = "https://nutri.test"
@@ -345,6 +345,11 @@ async def _connect_and_record(client: AsyncClient) -> None:
         "get_day",
         "delete_meal",
         "delete_exercise",
+        "update_meal",
+        "set_day_status",
+        "get_range",
+        "log_recipe_batch",
+        "log_weight",
     }
 
     called = await client.post(
@@ -448,3 +453,517 @@ async def test_nobody_else_can_use_or_delete_my_dishes(
         await tools.delete_recipe(stranger, "Pollo al curry")
     with pytest.raises(ToolInputError):
         await tools.log_recipe(stranger, "Pollo al curry", servings=Decimal("1"))
+
+
+# ---------------------------------------------------------------- update_meal
+def _four_foods() -> list[FoodItem]:
+    return [
+        food(name="Arroz", kcal=200, protein_g=4, fat_g=1, carbohydrates_g=44),
+        food(name="Pollo", kcal=165, protein_g=31, fat_g=4, carbohydrates_g=0),
+        food(name="Ensalada", kcal=20, protein_g=1, fat_g=0, carbohydrates_g=4),
+        food(name="Aceite", kcal=90, protein_g=0, fat_g=10, carbohydrates_g=0),
+    ]
+
+
+async def test_a_meal_moves_to_a_new_time_keeping_its_id_and_foods(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user_id = await add_user(session_factory, "a@example.com")
+    saved = (await tools.log_meal(user_id, _four_foods(), when="12:29"))["saved"]
+
+    result = await tools.update_meal(user_id, saved["id"], when="12:50")
+
+    assert result["saved"]["id"] == saved["id"]
+    assert result["saved"]["time"] == "12:50"
+    assert result["saved"]["items"] == saved["items"]
+    assert "previous_day" not in result
+
+
+async def test_foods_are_added_and_removed_by_name(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user_id = await add_user(session_factory, "a@example.com")
+    saved = (await tools.log_meal(user_id, _four_foods(), notes="con prisa"))["saved"]
+
+    result = await tools.update_meal(
+        user_id,
+        saved["id"],
+        add_items=[food(name="Pan", kcal=130, protein_g=4, fat_g=1, carbohydrates_g=26)],
+        remove_item_names=["aceite"],
+        notes="",
+        meal_type=MealType.DINNER,
+    )
+
+    names = [item.split(" (")[0] for item in result["saved"]["items"]]
+    assert names == ["Arroz", "Pollo", "Ensalada", "Pan"]
+    assert result["saved"]["kcal"] == 515
+    assert result["saved"]["type"] == "cena"
+    assert result["day"]["eaten"]["kcal"] == 515
+
+
+async def test_a_meal_moved_to_another_day_reports_both(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user_id = await add_user(session_factory, "a@example.com")
+    saved = (await tools.log_meal(user_id, [food()]))["saved"]
+
+    result = await tools.update_meal(user_id, saved["id"], when="2026-11-11T21:30")
+
+    assert result["day"]["date"] == "2026-11-11"
+    assert result["day"]["eaten"]["kcal"] == 420
+    assert result["previous_day"]["date"] == "2026-11-12"
+    assert result["previous_day"]["meals"] == []
+
+
+async def test_a_bad_change_to_a_meal_changes_nothing(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user_id = await add_user(session_factory, "a@example.com")
+    saved = (await tools.log_meal(user_id, [food()], when="13:00"))["saved"]
+
+    with pytest.raises(ToolInputError, match="no los dos"):
+        await tools.update_meal(user_id, saved["id"], items=[food()], add_items=[food()])
+    with pytest.raises(ToolInputError, match="cuadran"):
+        await tools.update_meal(user_id, saved["id"], when="13:45", add_items=[food(kcal=10)])
+    with pytest.raises(ToolInputError, match="No hay «Tortilla»"):
+        await tools.update_meal(user_id, saved["id"], remove_item_names=["Tortilla"])
+    with pytest.raises(ToolInputError, match="ninguna comida"):
+        await tools.update_meal(user_id, "00000000-0000-0000-0000-000000000000", when="13:10")
+
+    day = await tools.read_day(user_id)
+    assert day["meals"] == [saved]
+
+
+# -------------------------------------------------------------- calories kind
+async def test_active_and_total_calories_add_the_same_to_the_day(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    active_user = await add_user(session_factory, "active@example.com")
+    total_user = await add_user(session_factory, "total@example.com")
+
+    # A Redmi Watch 5 session: 51 minutes, 546 active and 625 total.
+    active = await tools.log_exercise(
+        active_user,
+        "Fuerza",
+        51,
+        ExerciseIntensity.HIGH,
+        calories=546,
+        from_device=True,
+        calories_kind=CaloriesKind.ACTIVE,
+    )
+    total = await tools.log_exercise(
+        total_user, "Fuerza", 51, ExerciseIntensity.HIGH, calories=625, from_device=True
+    )
+
+    assert active["saved"]["kcal_kind"] == "active"
+    assert total["saved"]["kcal_kind"] == "total"
+    added_active = active["day"]["spent"]["training_above_resting_kcal"]
+    added_total = total["day"]["spent"]["training_above_resting_kcal"]
+    assert added_active == 546
+    assert abs(added_active - added_total) <= 20
+
+
+# ------------------------------------------------------------ incomplete days
+COFFEE = {"name": "Café con leche", "kcal": 60, "protein_g": 3, "fat_g": 3, "carbohydrates_g": 5}
+
+
+async def test_a_past_day_with_only_coffee_has_no_balance(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user_id = await add_user(session_factory, "a@example.com")
+    await tools.log_meal(user_id, [food(**COFFEE)], when="2026-11-03T07:30")
+    await tools.log_meal(user_id, [food(**COFFEE)], when="2026-11-03T10:00")
+
+    day = await tools.read_day(user_id, "2026-11-03")
+
+    assert day["complete"] is False
+    assert day["complete_source"] == "auto"
+    assert day["balance_kcal"] is None
+    assert day["balance_hint"] == "día incompleto"
+
+
+async def test_a_past_day_with_lunch_and_dinner_is_complete(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user_id = await add_user(session_factory, "a@example.com")
+    for when in ("07:30", "10:30", "14:00", "17:30", "21:00", "23:00"):
+        await tools.log_meal(user_id, [food()], when=f"2026-11-11T{when}")
+
+    day = await tools.read_day(user_id, "ayer")
+    today = await tools.read_day(user_id)
+
+    assert day["complete"] is True
+    assert day["balance_kcal"] == 2520 - day["spent"]["total_kcal"]
+    assert today["complete"] is None
+
+
+async def test_the_persons_word_on_a_day_wins(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user_id = await add_user(session_factory, "a@example.com")
+    await tools.log_meal(user_id, [food(**COFFEE)], when="2026-11-03T07:30")
+
+    marked = await tools.set_day_status(
+        user_id, "2026-11-03", complete=True, note="ayuno el resto del día"
+    )
+
+    day = marked["day"]
+    assert day["complete"] is True
+    assert day["complete_source"] == "user"
+    assert day["note"] == "ayuno el resto del día"
+    assert day["balance_kcal"] == 60 - day["spent"]["total_kcal"]
+
+
+# ------------------------------------------------------------------ get_range
+async def test_last_week_comes_back_a_row_a_day_with_totals(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user_id = await add_user(session_factory, "a@example.com")
+    for day in ("2026-11-02", "2026-11-03"):
+        for when in ("08:00", "14:00", "21:00"):
+            await tools.log_meal(user_id, [food()], when=f"{day}T{when}")
+    await tools.log_meal(user_id, [food(**COFFEE)], when="2026-11-04T08:00")
+    await tools.log_daily_activity(user_id, 10_000, day="2026-11-02")
+    await tools.log_daily_activity(user_id, 6_000, day="2026-11-05")
+    await tools.log_exercise(
+        user_id, "Correr", 40, ExerciseIntensity.HIGH, calories=500, when="2026-11-03T19:00"
+    )
+    # Outside the week, so left out.
+    await tools.log_meal(user_id, [food()], when="2026-11-09T14:00")
+
+    result = await tools.read_range(user_id, week="pasada")
+
+    assert (result["from"], result["to"]) == ("2026-11-02", "2026-11-08")
+    assert [row["date"] for row in result["days"]][0] == "2026-11-02"
+    assert len(result["days"]) == 7
+    assert result["totals"]["steps"] == 16_000
+    assert result["totals"]["eaten_kcal"] == 6 * 420 + 60
+    assert result["counts"] == {"days": 7, "complete_days": 2, "training_days": 1}
+    # Food averages only over the two complete days; steps over the two days with steps.
+    assert result["averages"]["eaten_kcal"] == 1260
+    assert result["averages"]["steps"] == 8_000
+    assert result["days"][2]["balance_kcal"] is None
+
+
+async def test_a_range_is_checked_before_reading(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user_id = await add_user(session_factory, "a@example.com")
+
+    with pytest.raises(ToolInputError, match="31"):
+        await tools.read_range(user_id, "2026-09-01", "2026-11-01")
+    with pytest.raises(ToolInputError, match="después"):
+        await tools.read_range(user_id, "2026-11-05", "2026-11-01")
+    with pytest.raises(ToolInputError, match="no los dos"):
+        await tools.read_range(user_id, "2026-11-01", week="esta")
+
+    this_week = await tools.read_range(user_id, week="esta")
+    assert (this_week["from"], this_week["to"]) == ("2026-11-09", "2026-11-12")
+
+
+# ----------------------------------------------------------- log_recipe_batch
+CREAM_COFFEE = [
+    food(name="Café", quantity=150, unit="ml", kcal=3, protein_g=0.3, fat_g=0, carbohydrates_g=0.4),
+    food(
+        name="Nata 35 %",
+        quantity=70,
+        unit="g",
+        kcal=252,
+        protein_g=1.5,
+        fat_g=25.5,
+        carbohydrates_g=2.2,
+    ),
+]
+
+
+async def test_a_habit_is_logged_over_a_week_in_one_call(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user_id = await add_user(session_factory, "a@example.com")
+    await tools.save_recipe(user_id, "Café con nata", Decimal("1"), CREAM_COFFEE)
+
+    first = await tools.log_recipe_batch(
+        user_id,
+        "café con nata",
+        ["07:00", "10:00"],
+        start="2026-11-02",
+        end="2026-11-06",
+        weekdays=[1, 2, 3, 4, 5],
+    )
+    again = await tools.log_recipe_batch(
+        user_id,
+        "café con nata",
+        ["07:10", "10:00"],
+        start="2026-11-02",
+        end="2026-11-06",
+        weekdays=[1, 2, 3, 4, 5],
+    )
+
+    assert first["created_count"] == 10
+    assert first["kcal_added"] == 2550
+    assert first["created"][0]["day"] == "2026-11-02"
+    assert again["created_count"] == 0
+    assert again["skipped_count"] == 10
+    day = await tools.read_day(user_id, "2026-11-04")
+    assert [meal["time"] for meal in day["meals"]] == ["07:00", "10:00"]
+    assert day["meals"][0]["type"] == "desayuno"
+
+
+async def test_a_batch_that_cannot_all_be_saved_saves_nothing(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user_id = await add_user(session_factory, "a@example.com")
+    await tools.save_recipe(user_id, "Café con nata", Decimal("1"), CREAM_COFFEE)
+
+    with pytest.raises(ToolInputError, match="todavía no ha llegado"):
+        await tools.log_recipe_batch(
+            user_id, "Café con nata", ["07:00", "20:00"], days=["2026-11-11", "hoy"]
+        )
+    with pytest.raises(ToolInputError, match="62"):
+        await tools.log_recipe_batch(
+            user_id, "Café con nata", ["07:00", "10:00", "17:00"], start="2026-10-13", end="hoy"
+        )
+    with pytest.raises(ToolInputError, match="ningún día"):
+        await tools.log_recipe_batch(
+            user_id,
+            "Café con nata",
+            ["07:00"],
+            start="2026-11-07",
+            end="2026-11-08",
+            weekdays=[1],
+        )
+
+    assert (await tools.read_day(user_id, "ayer"))["meals"] == []
+
+
+# ------------------------------------------------------------ training steps
+async def _fitboxing(tools: NutritionTools, user_id: UUID, steps: int | None) -> dict[str, Any]:
+    return await tools.log_exercise(
+        user_id,
+        "Fitboxing",
+        50,
+        ExerciseIntensity.HIGH,
+        calories=480,
+        when="11:00",
+        from_device=True,
+        steps=steps,
+    )
+
+
+async def test_the_steps_of_a_workout_are_not_counted_twice(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user_id = await add_user(session_factory, "a@example.com")
+    reference_id = await add_user(session_factory, "b@example.com")
+
+    await tools.log_daily_activity(user_id, 13_536)
+    day = (await _fitboxing(tools, user_id, 2_100))["day"]
+    # The same day with the training steps taken off by hand, as it used to be done.
+    await tools.log_daily_activity(reference_id, 11_436)
+    reference = (await _fitboxing(tools, reference_id, None))["day"]
+
+    assert day["steps"] == 13_536
+    assert day["steps_in_training"] == 2_100
+    assert day["steps_for_daily_living"] == 11_436
+    assert day["exercises"][0]["steps"] == 2_100
+    assert "steps_warning" not in day
+    assert day["spent"] == reference["spent"]
+
+
+async def test_the_order_of_steps_and_workout_does_not_matter(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    first_steps = await add_user(session_factory, "a@example.com")
+    first_workout = await add_user(session_factory, "b@example.com")
+
+    await tools.log_daily_activity(first_steps, 13_536)
+    one = (await _fitboxing(tools, first_steps, 2_100))["day"]
+    await _fitboxing(tools, first_workout, 2_100)
+    other = (await tools.log_daily_activity(first_workout, 13_536))["day"]
+
+    assert other["steps_for_daily_living"] == 11_436
+    assert other["spent"] == one["spent"]
+
+
+async def test_deleting_the_workout_gives_its_steps_back(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user_id = await add_user(session_factory, "a@example.com")
+    alone_id = await add_user(session_factory, "b@example.com")
+    await tools.log_daily_activity(user_id, 13_536)
+    saved = (await _fitboxing(tools, user_id, 2_100))["saved"]
+
+    day = (await tools.delete_exercise(user_id, saved["id"]))["day"]
+    alone = (await tools.log_daily_activity(alone_id, 13_536))["day"]
+
+    assert day["steps_in_training"] == 0
+    assert day["steps_for_daily_living"] == 13_536
+    assert day["spent"] == alone["spent"]
+
+
+async def test_more_training_steps_than_the_day_leaves_daily_living_at_zero(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user_id = await add_user(session_factory, "a@example.com")
+    await tools.log_daily_activity(user_id, 1_500)
+
+    day = (await _fitboxing(tools, user_id, 2_100))["day"]
+
+    assert day["steps_for_daily_living"] == 0
+    assert "2100" in day["steps_warning"]
+    # No steps beyond the base, so daily living is the sedentary 1.2 × 1700.
+    assert day["spent"]["daily_living_kcal"] == 2040
+
+
+# ------------------------------------------------- update_meal: swap a food
+async def test_a_food_is_swapped_for_a_new_one_with_the_same_name(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user_id = await add_user(session_factory, "a@example.com")
+    chicken = {
+        "name": "Carne de kebab de pollo",
+        "protein_g": 25,
+        "fat_g": 10,
+        "carbohydrates_g": 2,
+    }
+    saved = (
+        await tools.log_meal(
+            user_id,
+            [
+                food(**chicken, quantity=180, kcal=198),
+                food(name="Pan de pita", kcal=165, protein_g=5, fat_g=1, carbohydrates_g=33),
+            ],
+        )
+    )["saved"]
+
+    result = await tools.update_meal(
+        user_id,
+        saved["id"],
+        remove_item_names=["Carne de kebab de pollo"],
+        add_items=[
+            food(
+                name="Carne de kebab de pollo",
+                quantity=90,
+                kcal=99,
+                protein_g=12.5,
+                fat_g=5,
+                carbohydrates_g=1,
+            ),
+            food(
+                name="Carne de kebab de ternera",
+                quantity=90,
+                kcal=200,
+                protein_g=14,
+                fat_g=16,
+                carbohydrates_g=0,
+            ),
+        ],
+    )
+
+    assert result["saved"]["items"] == [
+        "Pan de pita (350.0 g, 165 kcal)",
+        "Carne de kebab de pollo (90.0 g, 99 kcal)",
+        "Carne de kebab de ternera (90.0 g, 200 kcal)",
+    ]
+
+
+# --------------------------------------------------------------------- oauth
+async def test_a_refresh_token_used_up_by_a_parallel_refresh_is_a_clean_invalid_grant(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    # Two refreshes at once: both load the token, the first rotates it away and
+    # the second must hear invalid_grant, not a server error.
+    from mcp.server.auth.provider import RefreshToken, TokenError
+    from mcp.shared.auth import OAuthClientInformationFull
+
+    from app.connector.oauth import NutriTrackOAuthProvider
+
+    provider = NutriTrackOAuthProvider(
+        build_settings(public_url=PUBLIC_URL), lambda: session_factory
+    )
+    client = OAuthClientInformationFull(client_id="claude", redirect_uris=[REDIRECT_URI])
+    gone = RefreshToken(token="already-rotated", client_id="claude", scopes=[])
+
+    with pytest.raises(TokenError) as raised:
+        await provider.exchange_refresh_token(client, gone, [])
+
+    assert raised.value.error == "invalid_grant"
+
+
+# --------------------------------------------------------------------- retries
+async def test_a_retried_meal_is_not_saved_twice(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user_id = await add_user(session_factory, "a@example.com")
+
+    first = await tools.log_meal(user_id, [food()], when="13:00")
+    again = await tools.log_meal(user_id, [food()], when="13:05")
+
+    assert "already_saved" not in first
+    assert again["already_saved"] is True
+    assert again["saved"]["id"] == first["saved"]["id"]
+    assert len(again["day"]["meals"]) == 1
+
+
+async def test_the_same_food_at_another_time_is_a_second_meal(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user_id = await add_user(session_factory, "a@example.com")
+
+    await tools.log_meal(user_id, [food(**COFFEE)], when="07:00")
+    later = await tools.log_meal(user_id, [food(**COFFEE)], when="10:00")
+    other = await tools.log_meal(user_id, [food(**COFFEE, quantity=200)], when="10:02")
+
+    assert "already_saved" not in later
+    assert "already_saved" not in other
+    assert len(other["day"]["meals"]) == 3
+
+
+async def test_a_retried_recipe_and_workout_are_not_saved_twice(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user_id = await add_user(session_factory, "a@example.com")
+    await tools.save_recipe(user_id, "Café con nata", Decimal("1"), CREAM_COFFEE)
+
+    await tools.log_recipe(user_id, "Café con nata", servings=Decimal("1"), when="09:00")
+    recipe = await tools.log_recipe(user_id, "Café con nata", servings=Decimal("1"), when="09:00")
+    await _fitboxing(tools, user_id, 2_000)
+    workout = await _fitboxing(tools, user_id, 2_000)
+
+    assert recipe["already_saved"] is True
+    assert workout["already_saved"] is True
+    assert len(workout["day"]["meals"]) == 1
+    assert len(workout["day"]["exercises"]) == 1
+
+
+# ---------------------------------------------------------------------- weight
+async def test_a_weigh_in_replaces_that_mornings_and_shows_in_the_day_and_week(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user_id = await add_user(session_factory, "a@example.com")
+
+    await tools.log_weight(user_id, Decimal("108.10"), when="2026-11-09T07:00")
+    await tools.log_weight(user_id, Decimal("107.90"), when="07:00")
+    result = await tools.log_weight(user_id, Decimal("107.20"), when="07:10", notes="en ayunas")
+
+    assert result["saved"] == {
+        "id": result["saved"]["id"],
+        "date": "2026-11-12",
+        "time": "07:10",
+        "weight_kg": 107.2,
+    }
+    assert result["replaced_previous"] is True
+    assert result["trend"]["readings"] == 2
+    assert (await tools.read_day(user_id))["weight_kg"] == 107.2
+    week = await tools.read_range(user_id, week="esta")
+    assert week["weight"] == {"first_kg": 108.1, "last_kg": 107.2, "change_kg": -0.9}
+    assert week["days"][0]["weight_kg"] == 108.1
+
+
+async def test_an_impossible_weight_is_refused(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user_id = await add_user(session_factory, "a@example.com")
+
+    with pytest.raises(ToolInputError, match="peso"):
+        await tools.log_weight(user_id, Decimal("1072"))

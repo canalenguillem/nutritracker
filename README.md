@@ -22,6 +22,10 @@ La Fase 17 lleva el diario a Claude:
   una suposición de eso mismo. Sumar los dos contaría dos veces el andar.
 - Los paseos no se registran como ejercicio cuando hay pasos; los
   entrenamientos sí, con las kcal que muestre la app.
+- Los pasos dados durante un entreno (`steps` en `log_exercise`) se descuentan
+  de los del día antes de calcular la vida diaria: el reloj los cuenta en el
+  total y el entreno ya los paga. Se calcula al leer, así que da igual el orden
+  y borrar el entreno los devuelve.
 - Sueño desde la captura del reloj: la noche cuenta para el día en que termina
   y una segunda lectura de la misma mañana sustituye a la primera. Las fases que
   dé el reloj se guardan como nota.
@@ -30,7 +34,26 @@ La Fase 17 lleva el diario a Claude:
   sin volver a estimarlos. Los gramos solo se admiten si se conoce el peso del
   plato ya cocinado, porque cocinar cambia el agua y los gramos en crudo no
   sirven para repartir.
-- Claude puede leer cualquier día y borrar lo que registró por error.
+- Claude puede leer cualquier día, corregir una comida sin borrarla
+  (`update_meal`: hora, tipo, nota o alimentos, con la misma id) y borrar lo que
+  registró por error.
+- `get_range` resume hasta 31 días (o una semana: «esta», «pasada») en una
+  fila por día, con totales, medias y recuentos.
+- Los relojes dan dos cifras por entreno; `calories_kind` dice si es la total
+  (se le resta el reposo de esos minutos) o la activa (cuenta tal cual).
+- Días incompletos: un día pasado sin comida y cena, o con menos de tres
+  comidas, no tiene balance, porque sería un hueco y no un déficit. La persona
+  puede marcarlo al revés con `set_day_status`. Las medias de comida y balance
+  de `get_range` solo cuentan los días completos.
+- Peso con `log_weight`: uno por día (otro el mismo día lo sustituye), y
+  responde con la tendencia suavizada en lugar de la cifra suelta. `get_day`
+  y `get_range` muestran el peso de cada día y el cambio de la semana.
+- Reintentos sin duplicados: si llega otra vez la misma comida, receta o
+  entreno, a la misma hora y pocos minutos después, se devuelve lo ya guardado
+  con `already_saved`. Así, si el servidor guarda pero la respuesta se pierde
+  por el camino, repetir la llamada no crea otra comida.
+- Hábitos en lote: `log_recipe_batch` apunta una receta guardada a las mismas
+  horas en varios días (hasta 62 comidas), sin duplicar las que ya estén.
 - Acceso con OAuth propio: claude.ai se registra solo, la persona aprueba en
   «Conectar con Claude» con su sesión de siempre, y solo se guardan hashes.
 

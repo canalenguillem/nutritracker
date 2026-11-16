@@ -4,7 +4,7 @@ from decimal import Decimal
 from app.models.base import utc_now
 from app.models.user import User, UserProfile
 from app.schemas.meals import DailySummaryResponse
-from app.services.daily_activity import DailyActivityService
+from app.services.daily_activity import DailyActivityService, split_steps
 from app.services.daily_logs import local_log_date
 from app.services.energy import energy_balance
 from app.services.exercises import ExerciseService
@@ -25,19 +25,20 @@ async def summarise_day(
     burned = sum((exercise.counted_calories for exercise in performed), Decimal("0.00"))
     fasting = await service.fasting_window(user, day, utc_now())
     moved = await activity.on(user, day)
+    steps = split_steps(moved.steps, performed)
 
     balance = energy_balance(
         consumed_kcal=summary.totals.kcal,
         exercise_kcal=burned,
         daily_target_kcal=profile.daily_calorie_target,
-        exercise_minutes=sum(exercise.duration_minutes for exercise in performed),
+        exercise_minutes=sum(exercise.minutes_with_resting for exercise in performed),
         weight_kg=profile.current_weight_kg,
         height_cm=profile.height_cm,
         birth_date=profile.birth_date,
         biological_sex=profile.biological_sex,
         activity_level=profile.activity_level,
         today=day,
-        steps=moved.steps,
+        steps=steps.for_daily_living,
     )
 
     return DailySummaryResponse(
@@ -65,6 +66,9 @@ async def summarise_day(
         remaining_kcal=balance.remaining_kcal,
         living_source=balance.living_source,
         steps=moved.steps,
+        steps_in_training=steps.in_training,
+        steps_for_daily_living=steps.for_daily_living,
+        steps_warning=steps.warning,
         distance_km=moved.distance_km,
         device_kcal=moved.device_kcal,
         is_complete=day < local_log_date(utc_now(), user.timezone),

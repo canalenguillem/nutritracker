@@ -19,7 +19,7 @@ from app.models.base import utc_now
 from app.models.user import User
 from app.models.week import WeeklySummary
 from app.schemas.weeks import WeekDayResponse, WeekResponse, WeekReviewResponse
-from app.services.daily_activity import DailyActivityService
+from app.services.daily_activity import DailyActivityService, split_steps
 from app.services.daily_logs import local_log_date
 from app.services.energy import energy_balance
 from app.services.exercises import ExerciseService
@@ -223,7 +223,7 @@ async def _metrics(
         balance = energy_balance(
             consumed_kcal=totals.totals.kcal,
             exercise_kcal=burned,
-            exercise_minutes=sum(item.duration_minutes for item in performed),
+            exercise_minutes=sum(item.minutes_with_resting for item in performed),
             daily_target_kcal=profile.daily_calorie_target,
             weight_kg=profile.current_weight_kg,
             height_cm=profile.height_cm,
@@ -231,7 +231,7 @@ async def _metrics(
             biological_sex=profile.biological_sex,
             activity_level=profile.activity_level,
             today=day,
-            steps=moved.steps,
+            steps=split_steps(moved.steps, performed).for_daily_living,
         )
 
         days.append(

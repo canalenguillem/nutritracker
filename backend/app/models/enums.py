@@ -51,6 +51,15 @@ class ExerciseSource(StrEnum):
     IMPORTED = "imported"
 
 
+class CaloriesKind(StrEnum):
+    """What a device's calorie figure for a workout includes."""
+
+    #: Everything burned in those minutes, resting included.
+    TOTAL = "total"
+    #: Only what the effort added on top of resting.
+    ACTIVE = "active"
+
+
 class SleepQuality(StrEnum):
     POOR = "poor"
     FAIR = "fair"
