@@ -149,17 +149,20 @@ class NutriTrackOAuthProvider:
     ) -> OAuthToken:
         async with self._session() as session:
             grant = await self._grant(session, "code", authorization_code.code, client.client_id)
-            if grant is None:
-                raise TokenError("invalid_grant", "Unknown or expired code")
-            user_id = grant.user_id
-            await session.delete(grant)
-            return self._issue(
-                session,
-                grant.client_id,
-                user_id,
-                authorization_code.scopes,
-                authorization_code.resource,
-            )
+            if grant is not None:
+                user_id = grant.user_id
+                await session.delete(grant)
+                return self._issue(
+                    session,
+                    grant.client_id,
+                    user_id,
+                    authorization_code.scopes,
+                    authorization_code.resource,
+                )
+        # Raised outside the session: TokenError is a frozen dataclass, and
+        # contextlib cannot attach a traceback to it on the way out, which
+        # turned a clean invalid_grant into a 500.
+        raise TokenError("invalid_grant", "Unknown or expired code")
 
     # ------------------------------------------------------------------ tokens
     async def load_refresh_token(
@@ -187,18 +190,21 @@ class NutriTrackOAuthProvider:
     ) -> OAuthToken:
         async with self._session() as session:
             grant = await self._grant(session, "refresh", refresh_token.token, client.client_id)
-            if grant is None:
-                raise TokenError("invalid_grant", "Unknown or expired refresh token")
-            user_id, client_id = grant.user_id, grant.client_id
-            # Rotate: the old access and refresh tokens go together.
-            await session.execute(delete(OAuthGrant).where(OAuthGrant.family == grant.family))
-            return self._issue(
-                session,
-                client_id,
-                user_id,
-                scopes or refresh_token.scopes,
-                refresh_token.resource,
-            )
+            if grant is not None:
+                user_id, client_id = grant.user_id, grant.client_id
+                # Rotate: the old access and refresh tokens go together.
+                await session.execute(delete(OAuthGrant).where(OAuthGrant.family == grant.family))
+                return self._issue(
+                    session,
+                    client_id,
+                    user_id,
+                    scopes or refresh_token.scopes,
+                    refresh_token.resource,
+                )
+        # Outside the session for the same reason as above. This is the usual
+        # path when a client refreshes twice at once: the second must hear
+        # invalid_grant, so it signs in again instead of retrying a server error.
+        raise TokenError("invalid_grant", "Unknown or expired refresh token")
 
     async def load_access_token(self, token: str) -> AccessToken | None:
         async with self._session() as session:
