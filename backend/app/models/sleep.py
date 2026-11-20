@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Index, Text
+from sqlalchemy import DateTime, Enum, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -26,3 +26,18 @@ class SleepEntry(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         nullable=True,
     )
     notes: Mapped[str | None] = mapped_column(Text(), nullable=True)
+
+    # What the watch measured. In bed is started_at to ended_at; these say how
+    # much of it was sleep, of which kind, and how the heart and the habit did.
+    asleep_minutes: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+    light_minutes: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+    deep_minutes: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+    rem_minutes: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+    awake_count: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+    awake_minutes: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+    hr_avg: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+    #: Minutes from the usual time of falling asleep; negative is earlier.
+    regularity_offset_min: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+    #: The watch's own verdict, as it words it («Buena», «Regular»…).
+    device_label: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    source: Mapped[str | None] = mapped_column(String(60), nullable=True)

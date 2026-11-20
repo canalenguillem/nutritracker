@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field, fields
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from uuid import UUID
@@ -23,11 +23,32 @@ class ImpossibleNightError(Exception):
 
 
 @dataclass(frozen=True)
+class SleepDetails:
+    """What the watch measured about a night, all of it optional."""
+
+    asleep_minutes: int | None = None
+    light_minutes: int | None = None
+    deep_minutes: int | None = None
+    rem_minutes: int | None = None
+    awake_count: int | None = None
+    awake_minutes: int | None = None
+    hr_avg: int | None = None
+    regularity_offset_min: int | None = None
+    device_label: str | None = None
+    source: str | None = None
+
+
+def details_of(entry: SleepEntry) -> SleepDetails:
+    return SleepDetails(**{f.name: getattr(entry, f.name) for f in fields(SleepDetails)})
+
+
+@dataclass(frozen=True)
 class NewSleepEntry:
     started_at: datetime
     ended_at: datetime
     quality: SleepQuality | None = None
     notes: str | None = None
+    details: SleepDetails = field(default_factory=SleepDetails)
 
 
 @dataclass(frozen=True)
@@ -61,15 +82,16 @@ class SleepService:
 
         _check_night(started_at, ended_at)
 
-        return await self._sleep.add(
-            SleepEntry(
-                user_id=user.id,
-                started_at=started_at,
-                ended_at=ended_at,
-                quality=data.quality,
-                notes=_clean_notes(data.notes),
-            )
+        entry = SleepEntry(
+            user_id=user.id,
+            started_at=started_at,
+            ended_at=ended_at,
+            quality=data.quality,
+            notes=_clean_notes(data.notes),
         )
+        for detail in fields(SleepDetails):
+            setattr(entry, detail.name, getattr(data.details, detail.name))
+        return await self._sleep.add(entry)
 
     async def night_of(self, user: User, log_date: date) -> SleptNight | None:
         """The sleep that ended on this day, which is the night before it."""

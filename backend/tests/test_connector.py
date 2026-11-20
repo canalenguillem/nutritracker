@@ -1049,3 +1049,89 @@ async def test_a_coffee_at_four_is_a_snack(
     saved = await tools.log_meal(user_id, [food(**COFFEE)], when="2026-11-11T16:00")
 
     assert saved["saved"]["type"] == "tentempié"
+
+
+# ---------------------------------------------------------------- sleep detail
+# Mi Fitness on 20/11, moved to a night that ends on the test's day.
+WATCH_NIGHT = {
+    "asleep_minutes": 425,
+    "light_minutes": 338,
+    "deep_minutes": 87,
+    "rem_minutes": None,
+    "awake_count": 1,
+    "awake_minutes": 13,
+    "hr_avg": 70,
+    "regularity_offset_min": -5,
+    "device_label": "Regular",
+    "source": "Redmi Watch 5",
+}
+
+
+async def test_what_the_watch_measured_is_kept_in_its_own_fields(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    from app.services.sleep import SleepDetails
+
+    user_id = await add_user(session_factory, "a@example.com")
+
+    result = await tools.log_sleep(user_id, "23:20", "06:58", details=SleepDetails(**WATCH_NIGHT))
+
+    night = result["day"]["night_before"]
+    assert night["hours_in_bed"] == 7.63
+    assert night["hours_asleep"] == 7.08
+    assert night["deep_minutes"] == 87
+    assert night["regularity_offset_min"] == -5
+    assert night["device_label"] == "Regular"
+    assert "rem_minutes" not in night  # «Sin datos» stays empty
+    assert night["notes"] is None
+
+
+async def test_the_week_averages_sleep_asleep_and_adds_the_awakenings(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    from app.services.sleep import SleepDetails
+
+    user_id = await add_user(session_factory, "a@example.com")
+    await tools.log_sleep(
+        user_id, "2026-11-09T23:20", "2026-11-10T06:58", details=SleepDetails(**WATCH_NIGHT)
+    )
+    # A night without the watch: only the time in bed is known.
+    await tools.log_sleep(user_id, "2026-11-10T23:00", "2026-11-11T07:00")
+    await tools.log_sleep(
+        user_id,
+        "2026-11-11T23:30",
+        "2026-11-12T07:00",
+        details=SleepDetails(asleep_minutes=400, deep_minutes=93, awake_count=2, hr_avg=66),
+    )
+
+    week = await tools.read_range(user_id, week="esta")
+
+    rows = {row["date"]: row for row in week["days"]}
+    assert rows["2026-11-10"]["sleep_hours"] == 7.08
+    assert rows["2026-11-10"]["sleep_hours_in_bed"] == 7.63
+    assert rows["2026-11-11"]["sleep_hours"] == 8.0
+    assert week["averages"]["deep_minutes"] == 90
+    assert week["averages"]["sleep_hr_avg"] == 68
+    assert week["totals"]["awake_count"] == 3
+
+
+async def test_a_night_that_does_not_add_up_is_refused(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    from app.services.sleep import SleepDetails
+
+    user_id = await add_user(session_factory, "a@example.com")
+
+    with pytest.raises(ToolInputError, match="hr_avg"):
+        await tools.log_sleep(user_id, "23:20", "06:58", details=SleepDetails(hr_avg=12))
+    with pytest.raises(ToolInputError, match="tiempo en la cama"):
+        await tools.log_sleep(user_id, "23:20", "06:58", details=SleepDetails(asleep_minutes=600))
+    with pytest.raises(ToolInputError, match="fases"):
+        await tools.log_sleep(
+            user_id,
+            "23:20",
+            "06:58",
+            details=SleepDetails(asleep_minutes=300, light_minutes=300, deep_minutes=90),
+        )
+
+    assert (await tools.read_day(user_id))["night_before"] is None

@@ -64,8 +64,10 @@ from app.services.recipes import (
 from app.services.sleep import (
     ImpossibleNightError,
     NewSleepEntry,
+    SleepDetails,
     SleepService,
     SleptNight,
+    details_of,
     hours_of,
 )
 from app.services.weights import NewWeightEntry, WeightService
@@ -406,6 +408,7 @@ class NutritionTools:
         woke_up: str,
         quality: SleepQuality | None = None,
         notes: str | None = None,
+        details: SleepDetails | None = None,
     ) -> dict[str, Any]:
         """Record a night, replacing whatever was recorded for the night ending that day.
 
@@ -417,6 +420,8 @@ class NutritionTools:
             zone = _zone(user)
             ended = resolve_moment(woke_up, zone, self._now())
             started = resolve_bedtime(fell_asleep, zone, ended)
+            measured = details or SleepDetails()
+            _check_sleep(measured, int((ended - started).total_seconds() // 60))
             sleep = self._services(session).sleep
 
             wake_day = ended.date()
@@ -427,7 +432,13 @@ class NutritionTools:
             try:
                 entry = await sleep.record(
                     user,
-                    NewSleepEntry(started_at=started, ended_at=ended, quality=quality, notes=notes),
+                    NewSleepEntry(
+                        started_at=started,
+                        ended_at=ended,
+                        quality=quality,
+                        notes=notes,
+                        details=measured,
+                    ),
                 )
             except ImpossibleNightError as error:
                 raise ToolInputError(
@@ -1042,6 +1053,41 @@ def _with_retry_note(result: dict[str, Any], retried: bool) -> dict[str, Any]:
     return result
 
 
+#: A watch's phases and its total are rounded separately, so allow some slack.
+SLEEP_SLACK_MINUTES = 15
+
+
+def check_range(value: float | Decimal | None, low: float, high: float, label: str) -> None:
+    """Refuse a figure outside what a body or a watch can give, in words."""
+    if value is not None and not low <= value <= high:
+        raise ToolInputError(f"{label}: {value} no es un valor posible (de {low} a {high}).")
+
+
+def _check_sleep(details: SleepDetails, minutes_in_bed: int) -> None:
+    for name in ("asleep_minutes", "light_minutes", "deep_minutes", "rem_minutes"):
+        check_range(getattr(details, name), 0, 1440, name)
+    check_range(details.awake_minutes, 0, 1440, "awake_minutes")
+    check_range(details.awake_count, 0, 100, "awake_count")
+    check_range(details.hr_avg, 30, 230, "hr_avg")
+    check_range(details.regularity_offset_min, -720, 720, "regularity_offset_min")
+
+    asleep = details.asleep_minutes
+    if asleep is not None and asleep > minutes_in_bed + SLEEP_SLACK_MINUTES:
+        raise ToolInputError(
+            f"asleep_minutes ({asleep}) es más que el tiempo en la cama ({minutes_in_bed} min): "
+            "revisa las horas de dormirse y despertar."
+        )
+    phases = [
+        value
+        for value in (details.light_minutes, details.deep_minutes, details.rem_minutes)
+        if value is not None
+    ]
+    if asleep is not None and phases and sum(phases) > asleep + SLEEP_SLACK_MINUTES:
+        raise ToolInputError(
+            f"Las fases suman {sum(phases)} min y el tiempo dormido es {asleep}: no cuadran."
+        )
+
+
 def _uuid(value: str) -> UUID:
     try:
         return UUID(value.strip())
@@ -1117,13 +1163,31 @@ def _recipe_view(recipe: Recipe, *, with_ingredients: bool) -> dict[str, Any]:
     return view
 
 
+def _hours_asleep(night: SleptNight) -> Decimal | None:
+    asleep = night.entry.asleep_minutes
+    return Decimal(asleep) / Decimal(60) if asleep is not None else None
+
+
+def _sleep_hours(night: SleptNight) -> Decimal:
+    """Time asleep when the watch gave it, else time in bed."""
+    asleep = _hours_asleep(night)
+    return asleep if asleep is not None else night.hours
+
+
 def _night_view(night: SleptNight, zone: ZoneInfo) -> dict[str, Any]:
+    measured = {
+        name: value for name, value in vars(details_of(night.entry)).items() if value is not None
+    }
     return {
         "id": str(night.entry.id),
         "fell_asleep": _clock(night.entry.started_at, zone),
         "woke_up": _clock(night.entry.ended_at, zone),
+        # "hours" is kept for older readers; it is the time in bed.
         "hours": _number(night.hours, "0.01"),
+        "hours_in_bed": _number(night.hours, "0.01"),
+        "hours_asleep": _number(_hours_asleep(night), "0.01"),
         "quality": night.entry.quality.value if night.entry.quality is not None else None,
+        **measured,
         "notes": night.entry.notes,
     }
 
@@ -1199,6 +1263,7 @@ _SUMMED_FIELDS = (
     "training_minutes",
     "training_kcal",
     "sleep_hours",
+    "awake_count",
     "meals_count",
 )
 
@@ -1221,7 +1286,11 @@ def _range_row(parts: _DayParts) -> dict[str, Any]:
         "training_kcal": _number(
             summary.exercise_above_resting_kcal if estimated else summary.exercise_kcal
         ),
-        "sleep_hours": _number(parts.night.hours, "0.01") if parts.night is not None else None,
+        "sleep_hours": _number(_sleep_hours(parts.night), "0.01") if parts.night else None,
+        "sleep_hours_in_bed": _number(parts.night.hours, "0.01") if parts.night else None,
+        "deep_minutes": parts.night.entry.deep_minutes if parts.night else None,
+        "sleep_hr_avg": parts.night.entry.hr_avg if parts.night else None,
+        "awake_count": parts.night.entry.awake_count if parts.night else None,
         "meals_count": len(parts.meals),
         "weight_kg": _number(parts.weight_kg, "0.01"),
         "complete": parts.status.complete,
@@ -1238,19 +1307,29 @@ def _range_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
         if not values:
             return None
         added = sum((Decimal(str(value)) for value in values), Decimal("0"))
-        return _number(added, "0.01" if field == "sleep_hours" else "1")
+        return _number(added, "0.01" if field in {"sleep_hours", "sleep_hours_in_bed"} else "1")
 
     def average(field: str, among: list[dict[str, Any]]) -> float | int | None:
         values = [row[field] for row in among if row[field] is not None]
         if not values:
             return None
         mean = sum((Decimal(str(value)) for value in values), Decimal("0")) / len(values)
-        return _number(mean, "0.01" if field in {"sleep_hours", "weight_kg"} else "1")
+        hundredths = {"sleep_hours", "sleep_hours_in_bed", "weight_kg"}
+        return _number(mean, "0.01" if field in hundredths else "1")
 
     # Food and balance only mean something over days where everything eaten was
     # written down; steps and sleep over the days that have them.
     averages = {field: average(field, complete_rows) for field in (*_FOOD_FIELDS, "balance_kcal")}
-    by_day = ("steps", "sleep_hours", "spent_kcal", "training_minutes", "training_kcal")
+    by_day = (
+        "steps",
+        "sleep_hours",
+        "sleep_hours_in_bed",
+        "deep_minutes",
+        "sleep_hr_avg",
+        "spent_kcal",
+        "training_minutes",
+        "training_kcal",
+    )
     averages["weight_kg"] = average("weight_kg", rows)
     averages |= {field: average(field, rows) for field in (*by_day, "meals_count")}
 
@@ -1273,7 +1352,8 @@ def _range_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "averages": averages,
         "averages_note": (
             "Comida y balance: media de los días completos. Pasos, sueño, peso y gasto: de los "
-            "días con dato. Entreno y comidas: de todos los días."
+            "días con dato. Entreno y comidas: de todos los días. sleep_hours es el tiempo "
+            "dormido si el reloj lo dio, si no el tiempo en la cama."
         ),
         "counts": {
             "days": len(rows),

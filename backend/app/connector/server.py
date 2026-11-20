@@ -24,6 +24,7 @@ from app.connector.oauth import NutriTrackOAuthProvider
 from app.connector.tools import FoodItem, NutritionTools, ToolInputError
 from app.core.config import Settings
 from app.models.enums import CaloriesKind, ExerciseIntensity, MealType, SleepQuality
+from app.services.sleep import SleepDetails
 
 INSTRUCTIONS = """\
 Conector de NutriTrack, el diario de comida, ejercicio, pasos y sueño de la persona, con sus
@@ -59,7 +60,10 @@ EJERCICIO Y PASOS (captura de Google Fit, del reloj, o una descripción):
 SUEÑO (captura del reloj o «me acosté a las…»):
 - `log_sleep` con la hora a la que se durmió y a la que despertó. La noche cuenta para el día en
   que termina y sustituye a la que hubiera para esa mañana. quality solo si la persona la dice.
-  Las fases (profundo, ligero, despertares) y el tiempo dormido que dé el reloj van en notes.
+- Lo que dé el reloj va en sus campos, no en notes: asleep_minutes (el tiempo dormido, «Hora»
+  en Mi Fitness), light/deep/rem_minutes (rem null si dice «Sin datos»), awake_count,
+  awake_minutes, hr_avg, regularity_offset_min (negativo = se durmió antes de lo habitual),
+  device_label («Buena», «Regular»…) y source («Redmi Watch 5»). En notes, solo lo demás.
 
 PESO (foto de la báscula o «peso 107,2»):
 - `log_weight` con los kilos. Uno por día: otro el mismo día sustituye al anterior. Si no dicen
@@ -293,17 +297,40 @@ def build_connector(
         ],
         woke_up: Annotated[
             str,
-            Field(
-                description="Hora local a la que despertó: «HH:MM» (la más reciente) o completa."
-            ),
+            Field(description="Hora local a la que despertó: «HH:MM» (hoy) o completa."),
         ],
         quality: Annotated[
             Literal["poor", "fair", "good", "very_good"] | None,
             Field(description="Solo si la persona dice qué tal durmió."),
         ] = None,
         notes: Annotated[str | None, Field(max_length=2000)] = None,
+        asleep_minutes: Annotated[
+            int | None, Field(description="Tiempo dormido según el reloj, en minutos.")
+        ] = None,
+        light_minutes: int | None = None,
+        deep_minutes: int | None = None,
+        rem_minutes: Annotated[
+            int | None, Field(description="null si el reloj dice «Sin datos».")
+        ] = None,
+        awake_count: Annotated[int | None, Field(description="Veces despierto.")] = None,
+        awake_minutes: int | None = None,
+        hr_avg: Annotated[int | None, Field(description="FC media durmiendo (30–230).")] = None,
+        regularity_offset_min: Annotated[
+            int | None,
+            Field(description="Minutos respecto a la hora media de dormirse; negativo = antes."),
+        ] = None,
+        device_label: Annotated[
+            str | None, Field(max_length=40, description="Valoración del reloj: «Buena»…")
+        ] = None,
+        source: Annotated[str | None, Field(max_length=60, description="«Redmi Watch 5»")] = None,
     ) -> dict[str, Any]:
-        """Guarda una noche de sueño, sustituyendo la que hubiera para esa mañana."""
+        """Guarda una noche de sueño, sustituyendo la que hubiera para esa mañana.
+
+        Las horas dan el tiempo en la cama; asleep_minutes, el tiempo dormido.
+        Ejemplo (Mi Fitness, 20/11): fell_asleep="23:20", woke_up="06:58", asleep_minutes=425,
+        light_minutes=338, deep_minutes=87, rem_minutes=null, awake_count=1, awake_minutes=13,
+        hr_avg=70, regularity_offset_min=-5, device_label="Regular", source="Redmi Watch 5".
+        """
         return await _run(
             tools.log_sleep(
                 _user_id(),
@@ -311,6 +338,18 @@ def build_connector(
                 woke_up,
                 quality=SleepQuality(quality) if quality else None,
                 notes=notes,
+                details=SleepDetails(
+                    asleep_minutes=asleep_minutes,
+                    light_minutes=light_minutes,
+                    deep_minutes=deep_minutes,
+                    rem_minutes=rem_minutes,
+                    awake_count=awake_count,
+                    awake_minutes=awake_minutes,
+                    hr_avg=hr_avg,
+                    regularity_offset_min=regularity_offset_min,
+                    device_label=(device_label or "").strip() or None,
+                    source=(source or "").strip() or None,
+                ),
             )
         )
 
