@@ -7,7 +7,7 @@ Keeping it free of MCP types lets it be tested like any other service.
 
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
@@ -44,7 +44,14 @@ from app.schemas.meals import DailySummaryResponse
 from app.services.daily_activity import DailyActivityService, DayActivity
 from app.services.daily_logs import local_log_date, naive_utc
 from app.services.day_status import DayStatus, DayStatusService
-from app.services.exercises import ExerciseNotFoundError, ExerciseService, NewExercise
+from app.services.exercises import (
+    ExerciseChanges,
+    ExerciseDetails,
+    ExerciseNotFoundError,
+    ExerciseService,
+    NewExercise,
+)
+from app.services.exercises import details_of as exercise_details_of
 from app.services.meal_slots import meal_type_at
 from app.services.meals import MealChanges, MealNotFoundError, MealService, NewMeal, NewMealItem
 from app.services.met_cache import RedisMetCache
@@ -321,18 +328,27 @@ class NutritionTools:
         when: str | None = None,
         notes: str | None = None,
         from_device: bool = False,
-        calories_kind: CaloriesKind = CaloriesKind.TOTAL,
+        calories_kind: CaloriesKind | None = None,
         steps: int | None = None,
+        details: ExerciseDetails | None = None,
+        device_start: str | None = None,
     ) -> dict[str, Any]:
         if duration_minutes <= 0:
             raise ToolInputError("La duración tiene que ser de al menos un minuto.")
         if steps is not None and not 0 <= steps <= MAX_STEPS:
             raise ToolInputError(f"{steps} pasos no parece una cifra real.")
+        measured = details or ExerciseDetails()
+        _check_workout(measured, duration_minutes)
+        calories, calories_kind = _counted_calories(calories, calories_kind, measured)
 
         async with self._session() as session:
             user = await self._user(session, user_id)
             zone = _zone(user)
             moment = resolve_moment(when, zone, self._now())
+            if device_start:
+                measured = replace(
+                    measured, device_start=self._moment_on(device_start, zone, moment.date())
+                )
 
             services = self._services(session)
             calories_given = _two(calories) if calories is not None else None
@@ -363,6 +379,7 @@ class NutritionTools:
                     source=ExerciseSource.DEVICE if from_device else ExerciseSource.MANUAL,
                     calories_kind=calories_kind,
                     steps=steps,
+                    details=measured,
                 ),
             )
             day = await self._day(
@@ -372,6 +389,84 @@ class NutritionTools:
         return _with_retry_note(
             {"saved": _exercise_view(exercise, zone), "day": day}, twin is not None
         )
+
+    async def update_exercise(
+        self,
+        user_id: UUID,
+        exercise_id: str,
+        activity: str | None = None,
+        duration_minutes: int | None = None,
+        intensity: ExerciseIntensity | None = None,
+        calories: float | None = None,
+        calories_kind: CaloriesKind | None = None,
+        when: str | None = None,
+        notes: str | None = None,
+        steps: int | None = None,
+        details: ExerciseDetails | None = None,
+        device_start: str | None = None,
+    ) -> dict[str, Any]:
+        """Change a workout in place: same id, only what was passed changes.
+
+        notes=None keeps the note and an empty one deletes it.
+        """
+        if duration_minutes is not None and duration_minutes <= 0:
+            raise ToolInputError("La duración tiene que ser de al menos un minuto.")
+        if steps is not None and not 0 <= steps <= MAX_STEPS:
+            raise ToolInputError(f"{steps} pasos no parece una cifra real.")
+        check_range(calories, 0, 10_000, "calories")
+
+        async with self._session() as session:
+            user = await self._user(session, user_id)
+            zone = _zone(user)
+            exercises = self._services(session).exercises
+            try:
+                exercise = await exercises.get_exercise(user, _uuid(exercise_id))
+            except ExerciseNotFoundError as error:
+                raise ToolInputError(
+                    f"No hay ningún ejercicio {exercise_id} (mira get_day)."
+                ) from error
+            old_date = local_log_date(exercise.performed_at, user.timezone)
+
+            # Check the workout as it would end up, not only the fields sent.
+            merged = replace(
+                exercise_details_of(exercise), **(details or ExerciseDetails()).given()
+            )
+            _check_workout(merged, duration_minutes or exercise.duration_minutes)
+            changes: dict[str, Any] = dict((details or ExerciseDetails()).given())
+            if device_start:
+                changes["device_start"] = naive_utc(self._moment_on(device_start, zone, old_date))
+
+            moment = self._moment_on(when, zone, old_date) if when and when.strip() else None
+            await exercises.update_exercise(
+                user,
+                exercise.id,
+                ExerciseChanges(
+                    activity_name=activity.strip() if activity else None,
+                    duration_minutes=duration_minutes,
+                    intensity=intensity,
+                    performed_at=moment,
+                    confirmed_calories=_two(calories) if calories is not None else None,
+                    confirmed_calories_provided=calories is not None,
+                    notes=notes,
+                    notes_provided=notes is not None,
+                ),
+            )
+            if calories_kind is not None:
+                exercise.calories_kind = calories_kind
+            if steps is not None:
+                exercise.steps = steps
+            for name, value in changes.items():
+                setattr(exercise, name, value)
+            await session.flush()
+
+            new_date = local_log_date(exercise.performed_at, user.timezone)
+            result: dict[str, Any] = {
+                "saved": _exercise_view(exercise, zone),
+                "day": await self._day(session, user, new_date),
+            }
+            if new_date != old_date:
+                result["previous_day"] = await self._day(session, user, old_date)
+        return result
 
     async def log_daily_activity(
         self,
@@ -1063,6 +1158,65 @@ def check_range(value: float | Decimal | None, low: float, high: float, label: s
         raise ToolInputError(f"{label}: {value} no es un valor posible (de {low} a {high}).")
 
 
+ZONES = (
+    "zone_light_s",
+    "zone_intensive_s",
+    "zone_aerobic_s",
+    "zone_anaerobic_s",
+    "zone_vo2max_s",
+)
+#: The watch rounds each zone, so the zones may run a little past the session.
+ZONE_SLACK_SECONDS = 120
+
+
+def _check_workout(details: ExerciseDetails, duration_minutes: int) -> None:
+    check_range(details.hr_avg, 30, 230, "hr_avg")
+    check_range(details.hr_max, 30, 230, "hr_max")
+    if details.hr_avg and details.hr_max and details.hr_max < details.hr_avg:
+        raise ToolInputError(
+            f"hr_max ({details.hr_max}) no puede ser menor que hr_avg ({details.hr_avg})."
+        )
+    for name in ZONES:
+        check_range(getattr(details, name), 0, 86_400, name)
+    check_range(details.aerobic_te, 0, 5, "aerobic_te")
+    check_range(details.anaerobic_te, 0, 5, "anaerobic_te")
+    check_range(details.training_load, 0, 1_000, "training_load")
+    check_range(details.recovery_hours, 0, 200, "recovery_hours")
+    check_range(details.device_duration_s, 0, 86_400, "device_duration_s")
+    check_range(details.device_kcal_active, 0, 10_000, "device_kcal_active")
+    check_range(details.device_kcal_total, 0, 10_000, "device_kcal_total")
+    check_range(details.distance_km, 0, 500, "distance_km")
+    active, total = details.device_kcal_active, details.device_kcal_total
+    if active is not None and total is not None and active > total:
+        raise ToolInputError(
+            f"device_kcal_active ({active}) no puede ser más que device_kcal_total ({total})."
+        )
+
+    in_zones = sum(getattr(details, name) or 0 for name in ZONES)
+    recorded = details.device_duration_s or duration_minutes * 60
+    if in_zones > recorded + ZONE_SLACK_SECONDS:
+        raise ToolInputError(
+            f"Las zonas suman {in_zones // 60} min y la sesión grabada {recorded // 60}: "
+            "no cuadran."
+        )
+    if details.adjust_reason and not details.adjusted:
+        raise ToolInputError("adjust_reason va con adjusted=true.")
+
+
+def _counted_calories(
+    calories: float | None, kind: CaloriesKind | None, details: ExerciseDetails
+) -> tuple[float | None, CaloriesKind]:
+    """The calories that count: the ones passed, else the watch's total, else its active."""
+    check_range(calories, 0, 10_000, "calories")
+    if calories is not None:
+        return calories, kind or CaloriesKind.TOTAL
+    if details.device_kcal_total is not None:
+        return float(details.device_kcal_total), CaloriesKind.TOTAL
+    if details.device_kcal_active is not None:
+        return float(details.device_kcal_active), CaloriesKind.ACTIVE
+    return None, kind or CaloriesKind.TOTAL
+
+
 def _check_sleep(details: SleepDetails, minutes_in_bed: int) -> None:
     for name in ("asleep_minutes", "light_minutes", "deep_minutes", "rem_minutes"):
         check_range(getattr(details, name), 0, 1440, name)
@@ -1130,7 +1284,20 @@ def _exercise_view(exercise: Exercise, zone: ZoneInfo) -> dict[str, Any]:
             exercise.calories_kind.value if exercise.confirmed_calories is not None else "total"
         ),
         "steps": exercise.steps,
+        **_workout_measured(exercise, zone),
     }
+
+
+def _workout_measured(exercise: Exercise, zone: ZoneInfo) -> dict[str, Any]:
+    view: dict[str, Any] = {}
+    for name, value in exercise_details_of(exercise).given().items():
+        if isinstance(value, datetime):
+            view[name] = _clock(value, zone)
+        elif isinstance(value, Decimal):
+            view[name] = _number(value, "0.01")
+        else:
+            view[name] = value
+    return view
 
 
 def _nutrients_view(nutrients: Nutrients) -> dict[str, Any]:
@@ -1262,10 +1429,23 @@ _SUMMED_FIELDS = (
     "steps",
     "training_minutes",
     "training_kcal",
+    "high_zone_minutes",
+    "training_load",
     "sleep_hours",
     "awake_count",
     "meals_count",
 )
+
+
+def _high_zone_minutes(exercises: list[Exercise]) -> int | None:
+    """Minutes in the anaerobic and VO2 max zones, when the watch gave them."""
+    measured = [
+        e for e in exercises if e.zone_anaerobic_s is not None or e.zone_vo2max_s is not None
+    ]
+    if not measured:
+        return None
+    seconds = sum((e.zone_anaerobic_s or 0) + (e.zone_vo2max_s or 0) for e in measured)
+    return round(seconds / 60)
 
 
 def _range_row(parts: _DayParts) -> dict[str, Any]:
@@ -1282,6 +1462,12 @@ def _range_row(parts: _DayParts) -> dict[str, Any]:
         "balance_kcal": _number(summary.balance_kcal) if _balance_counts(parts) else None,
         "steps": summary.steps,
         "training_minutes": sum(exercise.duration_minutes for exercise in parts.exercises),
+        "high_zone_minutes": _high_zone_minutes(parts.exercises),
+        "training_load": (
+            sum(e.training_load or 0 for e in parts.exercises)
+            if any(e.training_load is not None for e in parts.exercises)
+            else None
+        ),
         # What the training added to the day's expenditure, as in get_day.
         "training_kcal": _number(
             summary.exercise_above_resting_kcal if estimated else summary.exercise_kcal
@@ -1297,6 +1483,21 @@ def _range_row(parts: _DayParts) -> dict[str, Any]:
         "complete_source": parts.status.source,
         "note": parts.status.note,
     }
+
+
+def _by_week(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Training load and hard minutes per Monday-to-Sunday week, as recovery is weekly."""
+    weeks: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        day = date.fromisoformat(row["date"])
+        monday = (day - timedelta(days=day.weekday())).isoformat()
+        week = weeks.setdefault(
+            monday, {"week_of": monday, "training_load": 0, "high_zone_minutes": 0, "days": 0}
+        )
+        week["training_load"] += row["training_load"] or 0
+        week["high_zone_minutes"] += row["high_zone_minutes"] or 0
+        week["days"] += 1
+    return list(weeks.values())
 
 
 def _range_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -1355,6 +1556,7 @@ def _range_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "días con dato. Entreno y comidas: de todos los días. sleep_hours es el tiempo "
             "dormido si el reloj lo dio, si no el tiempo en la cama."
         ),
+        "by_week": _by_week(rows),
         "counts": {
             "days": len(rows),
             "complete_days": len(complete_rows),

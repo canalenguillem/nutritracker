@@ -47,6 +47,30 @@ class Exercise(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     performed_at: Mapped[datetime] = mapped_column(DateTime())
     notes: Mapped[str | None] = mapped_column(Text(), nullable=True)
 
+    # What the watch recorded, kept apart from what counts. The watch is often
+    # started late or stopped late, so duration_minutes and confirmed_calories
+    # say what the session really was and these say what the watch saw.
+    hr_avg: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+    hr_max: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+    #: Seconds in each heart-rate zone, named as Mi Fitness names them.
+    zone_light_s: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+    zone_intensive_s: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+    zone_aerobic_s: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+    zone_anaerobic_s: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+    zone_vo2max_s: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+    aerobic_te: Mapped[Decimal | None] = mapped_column(Numeric(3, 1), nullable=True)
+    anaerobic_te: Mapped[Decimal | None] = mapped_column(Numeric(3, 1), nullable=True)
+    training_load: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+    recovery_hours: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+    device_start: Mapped[datetime | None] = mapped_column(DateTime(), nullable=True)
+    device_duration_s: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+    device_kcal_active: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+    device_kcal_total: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+    distance_km: Mapped[Decimal | None] = mapped_column(Numeric(6, 2), nullable=True)
+    #: True when the duration or calories that count are not the watch's.
+    adjusted: Mapped[bool | None] = mapped_column(nullable=True)
+    adjust_reason: Mapped[str | None] = mapped_column(String(200), nullable=True)
+
     daily_log: Mapped[DailyLog] = relationship()
 
     @property

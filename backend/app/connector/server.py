@@ -24,6 +24,7 @@ from app.connector.oauth import NutriTrackOAuthProvider
 from app.connector.tools import FoodItem, NutritionTools, ToolInputError
 from app.core.config import Settings
 from app.models.enums import CaloriesKind, ExerciseIntensity, MealType, SleepQuality
+from app.services.exercises import ExerciseDetails
 from app.services.sleep import SleepDetails
 
 INSTRUCTIONS = """\
@@ -48,7 +49,11 @@ EJERCICIO Y PASOS (captura de Google Fit, del reloj, o una descripción):
 - `log_daily_activity` con los pasos del día (y distancia y kcal de la app si salen). Sustituye
   lo que hubiera ese día, así que una captura posterior corrige la anterior.
 - `log_exercise` por cada entrenamiento (gimnasio, bici, correr, nadar, pádel…), con
-  from_device=true si sale de la app y calories con la cifra que muestre la app. Si la app
+  from_device=true si sale de la app. Las cifras del reloj van en watch (FC, zonas, efecto,
+  carga, recuperación, hora de inicio, duración grabada y kcal activas y totales).
+  duration_minutes y calories son lo que cuenta: si se arrancó o paró el reloj tarde, pon la
+  duración real, adjusted=true y adjust_reason. Para corregir uno ya guardado,
+  `update_exercise`; no lo borres. Si la app
   muestra dos cifras, pasa la total con calories_kind="total" o la activa con
   calories_kind="active"; no confundas una con otra. Si el reloj da los pasos de la sesión,
   pásalos en steps; la app los descuenta de los del día. En log_daily_activity pon siempre el
@@ -85,8 +90,7 @@ sí se guardara. Mira `get_day` antes de repetirla. Si la repites enseguida con 
 duplica: la respuesta trae already_saved=true.
 
 CORREGIR: `get_day` da los ids. Para cambiar la hora, el tipo, la nota o los alimentos de una
-comida usa `update_meal` (conserva la id). Los ejercicios se borran con `delete_exercise` y se
-vuelven a registrar.
+comida usa `update_meal`, y para un entrenamiento `update_exercise` (las dos conservan la id).
 
 VARIOS DÍAS: para comparar semanas o ver una tendencia usa `get_range` (una fila por día, con
 totales y medias), no un `get_day` por día.
@@ -110,6 +114,57 @@ class Food(BaseModel):
     fat_g: Annotated[float, Field(ge=0, le=5_000)]
     carbohydrates_g: Annotated[float, Field(ge=0, le=5_000)]
     alcohol_g: Annotated[float, Field(ge=0, le=5_000)] = 0
+
+
+class Watch(BaseModel):
+    """Lo que grabó el reloj en la sesión, tal cual (nombres de Mi Fitness)."""
+
+    hr_avg: Annotated[int | None, Field(description="FC media (30–230).")] = None
+    hr_max: int | None = None
+    zone_light_s: Annotated[int | None, Field(description="Segundos en «Ligero».")] = None
+    zone_intensive_s: Annotated[int | None, Field(description="Segundos en «Intensivo».")] = None
+    zone_aerobic_s: Annotated[int | None, Field(description="Segundos en «Aeróbico».")] = None
+    zone_anaerobic_s: Annotated[int | None, Field(description="Segundos en «Anaeróbico».")] = None
+    zone_vo2max_s: Annotated[int | None, Field(description="Segundos en «VO2 max».")] = None
+    aerobic_te: Annotated[float | None, Field(description="Efecto aeróbico (0–5).")] = None
+    anaerobic_te: Annotated[float | None, Field(description="Efecto anaeróbico (0–5).")] = None
+    training_load: Annotated[int | None, Field(description="Carga (TL).")] = None
+    recovery_hours: int | None = None
+    device_start: Annotated[
+        str | None, Field(description="Hora a la que arrancó el reloj, «HH:MM».")
+    ] = None
+    device_duration_s: Annotated[int | None, Field(description="Lo que grabó, en s.")] = None
+    device_kcal_active: Annotated[int | None, Field(description="Kcal activas del reloj.")] = None
+    device_kcal_total: Annotated[int | None, Field(description="Kcal totales del reloj.")] = None
+
+
+def _workout_details(
+    watch: Watch | None,
+    distance_km: float | None,
+    adjusted: bool | None,
+    adjust_reason: str | None,
+) -> ExerciseDetails:
+    data = watch.model_dump(exclude={"device_start"}) if watch is not None else {}
+    for name in ("aerobic_te", "anaerobic_te"):
+        if data.get(name) is not None:
+            data[name] = Decimal(str(data[name])).quantize(Decimal("0.1"))
+    return ExerciseDetails(
+        **data,
+        distance_km=_decimal(distance_km) if distance_km is not None else None,
+        adjusted=adjusted,
+        adjust_reason=(adjust_reason or "").strip() or None,
+    )
+
+
+WatchField = Annotated[Watch | None, Field(description="Cifras del reloj tal cual, si las hay.")]
+DistanceKm = Annotated[float | None, Field(description="Bici, correr… en km.")]
+Adjusted = Annotated[
+    bool | None,
+    Field(description="True si la duración o las kcal que pasas no son las del reloj."),
+]
+AdjustReason = Annotated[
+    str | None, Field(max_length=200, description="Por qué: «reloj parado 5 min tarde».")
+]
 
 
 MealKind = Literal["breakfast", "lunch", "dinner", "snack"]
@@ -214,11 +269,13 @@ def build_connector(
         activity: Annotated[
             str, Field(min_length=1, max_length=120, description="En español: correr, pesas…")
         ],
-        duration_minutes: Annotated[int, Field(gt=0, le=1440)],
+        duration_minutes: Annotated[
+            int, Field(gt=0, le=1440, description="Lo que duró de verdad la sesión.")
+        ],
         intensity: Intensity,
         calories: Annotated[
             float | None,
-            Field(ge=0, le=10_000, description="Las kcal que muestre la app, si las hay."),
+            Field(description="Las kcal que cuentan. Sin ellas se usan las del reloj (watch)."),
         ] = None,
         when: When = None,
         from_device: Annotated[
@@ -226,14 +283,14 @@ def build_connector(
         ] = False,
         notes: Annotated[str | None, Field(max_length=2000)] = None,
         calories_kind: Annotated[
-            Literal["total", "active"],
+            Literal["total", "active"] | None,
             Field(
                 description=(
                     "Qué cifra es calories: «total» (con el reposo de esos minutos) o «active» "
-                    "(solo lo que sumó el esfuerzo)."
+                    "(solo lo que sumó el esfuerzo). Por defecto total."
                 )
             ),
-        ] = "total",
+        ] = None,
         steps: Annotated[
             int | None,
             Field(
@@ -242,15 +299,24 @@ def build_connector(
                 description="Pasos durante la sesión, si el reloj los da. Se descuentan del día.",
             ),
         ] = None,
+        watch: WatchField = None,
+        distance_km: DistanceKm = None,
+        adjusted: Adjusted = None,
+        adjust_reason: AdjustReason = None,
     ) -> dict[str, Any]:
-        """Guarda un entrenamiento. Sin calories, el gasto se estima por METs y el peso.
+        """Guarda un entrenamiento. Sin calories ni reloj, el gasto se estima por METs y el peso.
 
-        Si la app muestra dos cifras, pasa la total con calories_kind=total o la activa con
-        calories_kind=active. Si el reloj da los pasos de la sesión, pásalos en steps; la app
-        los descuenta de los del día (no los restes tú en log_daily_activity).
-        Ejemplo: Redmi Watch, fitboxing de 51 min, «546 activas / 625 totales», 2.100 pasos →
-        activity="Fitboxing", duration_minutes=51, intensity="high", calories=546,
-        calories_kind="active", steps=2100, from_device=true.
+        duration_minutes y calories son lo que cuenta; watch guarda lo que grabó el reloj. Si
+        se arrancó o paró tarde, pon la duración real, adjusted=true y el motivo. Sin calories
+        se usa watch.device_kcal_total (o la activa). Los pasos de la sesión van en steps; la
+        app los descuenta de los del día.
+        Ejemplo (19/11, reloj parado 5 min tarde): activity="Fitboxing", duration_minutes=49,
+        intensity="high", from_device=true, steps=2100, adjusted=true,
+        adjust_reason="reloj parado 5 min tarde", watch={"hr_avg": 129, "hr_max": 169,
+        "zone_light_s": 482, "zone_intensive_s": 540, "zone_aerobic_s": 730,
+        "zone_anaerobic_s": 402, "zone_vo2max_s": 900, "aerobic_te": 4.1, "anaerobic_te": 1.7,
+        "training_load": 133, "recovery_hours": 35, "device_start": "08:00",
+        "device_duration_s": 3240, "device_kcal_active": 563, "device_kcal_total": 647}.
         """
         return await _run(
             tools.log_exercise(
@@ -262,8 +328,56 @@ def build_connector(
                 when=when,
                 notes=notes,
                 from_device=from_device,
-                calories_kind=CaloriesKind(calories_kind),
+                calories_kind=CaloriesKind(calories_kind) if calories_kind else None,
                 steps=steps,
+                details=_workout_details(watch, distance_km, adjusted, adjust_reason),
+                device_start=watch.device_start if watch is not None else None,
+            )
+        )
+
+    @server.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=True))
+    async def update_exercise(
+        exercise_id: Annotated[str, Field(description="La id, sale de get_day.")],
+        activity: Annotated[str | None, Field(max_length=120)] = None,
+        duration_minutes: Annotated[int | None, Field(gt=0, le=1440)] = None,
+        intensity: Intensity | None = None,
+        calories: float | None = None,
+        calories_kind: Literal["total", "active"] | None = None,
+        when: Annotated[
+            str | None,
+            Field(description="«HH:MM» la deja en el mismo día; «AAAA-MM-DDTHH:MM» la mueve."),
+        ] = None,
+        notes: Annotated[
+            str | None, Field(max_length=2000, description="Nueva nota; «» la borra.")
+        ] = None,
+        steps: Annotated[int | None, Field(ge=0, le=200_000)] = None,
+        watch: Annotated[
+            Watch | None, Field(description="Solo los campos del reloj que cambian.")
+        ] = None,
+        distance_km: DistanceKm = None,
+        adjusted: Adjusted = None,
+        adjust_reason: AdjustReason = None,
+    ) -> dict[str, Any]:
+        """Cambia un entrenamiento ya guardado sin borrarlo: misma id, solo cambia lo que pases.
+
+        Si algo no cuadra no cambia nada. Si cambia de día, devuelve también el anterior.
+        Ejemplo: update_exercise(exercise_id="…", duration_minutes=50, adjusted=true,
+        adjust_reason="arranqué el reloj 4 min tarde").
+        """
+        return await _run(
+            tools.update_exercise(
+                _user_id(),
+                exercise_id,
+                activity=activity,
+                duration_minutes=duration_minutes,
+                intensity=ExerciseIntensity(intensity) if intensity else None,
+                calories=calories,
+                calories_kind=CaloriesKind(calories_kind) if calories_kind else None,
+                when=when,
+                notes=notes,
+                steps=steps,
+                details=_workout_details(watch, distance_km, adjusted, adjust_reason),
+                device_start=watch.device_start if watch is not None else None,
             )
         )
 

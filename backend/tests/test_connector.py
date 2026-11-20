@@ -388,6 +388,7 @@ async def _connect_and_record(client: AsyncClient) -> None:
         "get_range",
         "log_recipe_batch",
         "log_weight",
+        "update_exercise",
     }
 
     called = await client.post(
@@ -1135,3 +1136,175 @@ async def test_a_night_that_does_not_add_up_is_refused(
         )
 
     assert (await tools.read_day(user_id))["night_before"] is None
+
+
+# -------------------------------------------------------------- workout detail
+def _watch_19_11(**overrides: Any) -> Any:
+    from app.services.exercises import ExerciseDetails
+
+    values: dict[str, Any] = {
+        "hr_avg": 129,
+        "hr_max": 169,
+        "zone_light_s": 482,
+        "zone_intensive_s": 540,
+        "zone_aerobic_s": 730,
+        "zone_anaerobic_s": 402,
+        "zone_vo2max_s": 900,
+        "aerobic_te": Decimal("4.1"),
+        "anaerobic_te": Decimal("1.7"),
+        "training_load": 133,
+        "recovery_hours": 35,
+        "device_duration_s": 3240,
+        "device_kcal_active": 563,
+        "device_kcal_total": 647,
+        **overrides,
+    }
+    return ExerciseDetails(**values)
+
+
+async def test_what_the_watch_recorded_is_kept_apart_from_what_counts(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user_id = await add_user(session_factory, "a@example.com")
+
+    result = await tools.log_exercise(
+        user_id,
+        "Fitboxing",
+        49,
+        ExerciseIntensity.HIGH,
+        when="08:05",
+        from_device=True,
+        details=_watch_19_11(adjusted=True, adjust_reason="reloj parado 5 min tarde"),
+        device_start="08:00",
+    )
+
+    saved = result["saved"]
+    assert saved["minutes"] == 49
+    # No calories passed: the watch's total counts, as a total.
+    assert (saved["kcal"], saved["kcal_kind"]) == (647, "total")
+    assert saved["device_duration_s"] == 3240
+    assert saved["device_start"] == "08:00"
+    assert saved["aerobic_te"] == 4.1
+    assert saved["adjust_reason"] == "reloj parado 5 min tarde"
+
+
+async def test_only_the_active_figure_counts_as_active(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user_id = await add_user(session_factory, "a@example.com")
+
+    result = await tools.log_exercise(
+        user_id,
+        "Fitboxing",
+        54,
+        ExerciseIntensity.HIGH,
+        when="08:00",
+        details=_watch_19_11(device_kcal_total=None),
+    )
+
+    assert (result["saved"]["kcal"], result["saved"]["kcal_kind"]) == (563, "active")
+
+
+async def test_a_workout_is_corrected_in_place(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    from app.services.exercises import ExerciseDetails
+
+    user_id = await add_user(session_factory, "a@example.com")
+    saved = (
+        await tools.log_exercise(
+            user_id,
+            "Fitboxing",
+            54,
+            ExerciseIntensity.HIGH,
+            calories=647,
+            when="08:00",
+            details=_watch_19_11(),
+        )
+    )["saved"]
+
+    result = await tools.update_exercise(
+        user_id,
+        saved["id"],
+        duration_minutes=49,
+        calories=600,
+        details=ExerciseDetails(adjusted=True, adjust_reason="reloj parado 5 min tarde"),
+        notes="clase de las 8",
+    )
+
+    updated = result["saved"]
+    assert updated["id"] == saved["id"]
+    assert (updated["minutes"], updated["kcal"]) == (49, 600)
+    assert updated["training_load"] == 133  # untouched
+    assert updated["adjusted"] is True
+    assert len(result["day"]["exercises"]) == 1
+
+
+async def test_a_workout_that_cannot_be_is_refused(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    from app.services.exercises import ExerciseDetails
+
+    user_id = await add_user(session_factory, "a@example.com")
+
+    with pytest.raises(ToolInputError, match="hr_max"):
+        await tools.log_exercise(
+            user_id,
+            "Correr",
+            30,
+            ExerciseIntensity.HIGH,
+            when="08:00",
+            details=ExerciseDetails(hr_avg=150, hr_max=140),
+        )
+    with pytest.raises(ToolInputError, match="zonas"):
+        await tools.log_exercise(
+            user_id,
+            "Correr",
+            10,
+            ExerciseIntensity.HIGH,
+            when="08:00",
+            details=ExerciseDetails(zone_aerobic_s=3600),
+        )
+    with pytest.raises(ToolInputError, match="anaerobic_te"):
+        await tools.log_exercise(
+            user_id,
+            "Correr",
+            30,
+            ExerciseIntensity.HIGH,
+            when="08:00",
+            details=ExerciseDetails(anaerobic_te=Decimal("7")),
+        )
+    saved = (await _fitboxing(tools, user_id, None))["saved"]
+    with pytest.raises(ToolInputError, match="hr_max"):
+        await tools.update_exercise(
+            user_id, saved["id"], details=ExerciseDetails(hr_avg=180, hr_max=170)
+        )
+
+    exercises = (await tools.read_day(user_id))["exercises"]
+    assert [e["id"] for e in exercises] == [saved["id"]]
+    assert "hr_avg" not in exercises[0]
+
+
+async def test_the_week_adds_hard_minutes_and_training_load(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user_id = await add_user(session_factory, "a@example.com")
+    for day in ("2026-11-03", "2026-11-05", "2026-11-10"):
+        await tools.log_exercise(
+            user_id,
+            "Fitboxing",
+            54,
+            ExerciseIntensity.HIGH,
+            when=f"{day}T08:00",
+            details=_watch_19_11(),
+        )
+
+    result = await tools.read_range(user_id, "2026-11-02", "2026-11-12")
+
+    # Anaerobic 402 s and VO2 max 900 s: 21.7 minutes a session.
+    assert result["days"][1]["high_zone_minutes"] == 22
+    assert result["totals"]["training_load"] == 399
+    assert result["by_week"] == [
+        {"week_of": "2026-11-02", "training_load": 266, "high_zone_minutes": 44, "days": 7},
+        {"week_of": "2026-11-09", "training_load": 133, "high_zone_minutes": 22, "days": 4},
+    ]

@@ -1,6 +1,7 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field, fields
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Any
 from uuid import UUID
 
 from app.models.enums import CaloriesKind, ExerciseIntensity, ExerciseSource
@@ -20,6 +21,39 @@ class ExerciseNotFoundError(Exception):
 
 
 @dataclass(frozen=True)
+class ExerciseDetails:
+    """What the watch recorded about a session, all of it optional."""
+
+    hr_avg: int | None = None
+    hr_max: int | None = None
+    zone_light_s: int | None = None
+    zone_intensive_s: int | None = None
+    zone_aerobic_s: int | None = None
+    zone_anaerobic_s: int | None = None
+    zone_vo2max_s: int | None = None
+    aerobic_te: Decimal | None = None
+    anaerobic_te: Decimal | None = None
+    training_load: int | None = None
+    recovery_hours: int | None = None
+    device_start: datetime | None = None
+    device_duration_s: int | None = None
+    device_kcal_active: int | None = None
+    device_kcal_total: int | None = None
+    distance_km: Decimal | None = None
+    adjusted: bool | None = None
+    adjust_reason: str | None = None
+
+    def given(self) -> dict[str, Any]:
+        """Only the fields that came, so an update leaves the rest alone."""
+        values = {f.name: getattr(self, f.name) for f in fields(self)}
+        return {name: value for name, value in values.items() if value is not None}
+
+
+def details_of(exercise: Exercise) -> ExerciseDetails:
+    return ExerciseDetails(**{f.name: getattr(exercise, f.name) for f in fields(ExerciseDetails)})
+
+
+@dataclass(frozen=True)
 class NewExercise:
     activity_name: str
     duration_minutes: int
@@ -34,6 +68,7 @@ class NewExercise:
     calories_kind: CaloriesKind = CaloriesKind.TOTAL
     #: Steps the watch counted during the session, if it says.
     steps: int | None = None
+    details: ExerciseDetails = field(default_factory=ExerciseDetails)
 
 
 @dataclass(frozen=True)
@@ -88,6 +123,8 @@ class ExerciseService:
             performed_at=performed_at,
             notes=_clean_notes(data.notes),
         )
+        for name, value in data.details.given().items():
+            setattr(exercise, name, naive_utc(value) if isinstance(value, datetime) else value)
         return await self._exercises.add(exercise)
 
     async def list_exercises(self, user: User, log_date: date | None = None) -> list[Exercise]:
