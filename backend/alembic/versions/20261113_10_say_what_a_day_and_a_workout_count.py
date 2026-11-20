@@ -36,5 +36,5 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_column("daily_logs", "status_note")
     op.drop_column("daily_logs", "complete")
-    op.drop_constraint("ck_exercises_calories_kind", "exercises", type_="check")
+    # MariaDB drops the enum's check with its column, and has no DROP CHECK.
     op.drop_column("exercises", "calories_kind")

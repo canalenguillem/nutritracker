@@ -73,5 +73,5 @@ def downgrade() -> None:
     op.drop_table("products")
     op.drop_column("meal_items", "kcal_per_100g")
     op.drop_column("meal_items", "brand")
-    op.drop_constraint("ck_meal_items_food_source", "meal_items", type_="check")
+    # MariaDB drops the enum's check with its column, and has no DROP CHECK.
     op.drop_column("meal_items", "source")
