@@ -89,6 +89,9 @@ PESO (foto de la báscula o «peso 107,2»):
 - Comenta la tendencia (trend_kg, change_7_days_kg), no la cifra suelta: el peso de un día
   sube y baja con el agua, y la grasa de bioimpedancia todavía más.
 
+AGUA: `log_water` con los ml de cada vaso o botella (vaso 250, botella pequeña 500). Solo el
+agua; lo demás que se beba va en log_meal.
+
 INCIDENCIAS (un calambre, despertarse de noche, un dolor, un síntoma):
 - `log_event` con type, la hora si la dice (o el día) y lo que cuente en notes. Si se despertó
   por algo, la incidencia va en log_event, no en las notas del sueño.
@@ -534,6 +537,22 @@ def build_connector(
                 day=day,
             )
         )
+
+    @server.tool(annotations=ToolAnnotations(destructiveHint=False))
+    async def log_water(
+        ml: Annotated[int, Field(description="Mililitros: vaso 250, botella pequeña 500.")],
+        when: When = None,
+    ) -> dict[str, Any]:
+        """Apunta agua bebida. get_day da el total del día y get_range la media.
+
+        Ejemplo: log_water(ml=500) o log_water(ml=250, when="11:30").
+        """
+        return await _run(tools.log_water(_user_id(), ml, when=when))
+
+    @server.tool(annotations=ToolAnnotations(destructiveHint=True))
+    async def delete_water(water_id: str) -> dict[str, Any]:
+        """Borra un agua apuntada por error (el id sale de get_day)."""
+        return await _run(tools.delete_water(_user_id(), water_id))
 
     @server.tool(annotations=ToolAnnotations(destructiveHint=True))
     async def delete_event(event_id: str) -> dict[str, Any]:

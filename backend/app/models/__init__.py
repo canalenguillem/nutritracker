@@ -18,10 +18,12 @@ from app.models.product import Product
 from app.models.recipe import Recipe, RecipeIngredient
 from app.models.sleep import SleepEntry
 from app.models.user import AuthIdentity, RefreshToken, User, UserProfile
+from app.models.water import WaterEntry
 from app.models.week import WeeklySummary
 from app.models.weight import WeightEntry
 
 __all__ = [
+    "WaterEntry",
     "AuthIdentity",
     "AuthProvider",
     "Base",

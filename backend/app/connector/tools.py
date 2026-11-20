@@ -36,6 +36,7 @@ from app.models.exercise import Exercise
 from app.models.meal import Meal, MealItem
 from app.models.recipe import Recipe
 from app.models.user import User
+from app.models.water import WaterEntry
 from app.models.weight import WeightEntry
 from app.repositories.daily_logs import SQLAlchemyDailyLogRepository
 from app.repositories.exercises import SQLAlchemyExerciseRepository
@@ -84,6 +85,7 @@ from app.services.sleep import (
     details_of,
     hours_of,
 )
+from app.services.water import WaterEntryNotFoundError, WaterService
 from app.services.weights import (
     BodyComposition,
     NewWeightEntry,
@@ -149,6 +151,7 @@ class _Services:
     weights: WeightService
     products: ProductService
     events: EventService
+    water: WaterService
 
 
 @dataclass(frozen=True)
@@ -163,6 +166,7 @@ class _DayParts:
     #: The scale that morning, if the person weighed in.
     weigh_in: WeightEntry | None = None
     events: list[DayEvent] = field(default_factory=list)
+    water: list[WaterEntry] = field(default_factory=list)
 
 
 def _zone(user: User) -> ZoneInfo:
@@ -604,6 +608,26 @@ class NutritionTools:
                 "saved": _event_view(event, zone),
                 "day": await self._day(session, user, log_date),
             }
+
+    async def log_water(self, user_id: UUID, ml: int, when: str | None = None) -> dict[str, Any]:
+        check_range(ml, 1, 5_000, "ml")
+        async with self._session() as session:
+            user = await self._user(session, user_id)
+            zone = _zone(user)
+            moment = resolve_moment(when, zone, self._now())
+            entry = await self._services(session).water.record(user.id, moment, ml)
+            day = await self._day(session, user, moment.date())
+        return {"saved": _water_view(entry, zone), "day": day}
+
+    async def delete_water(self, user_id: UUID, water_id: str) -> dict[str, Any]:
+        async with self._session() as session:
+            user = await self._user(session, user_id)
+            try:
+                entry = await self._services(session).water.delete(user.id, _uuid(water_id))
+            except WaterEntryNotFoundError as error:
+                raise ToolInputError(f"No hay ningún agua {water_id} (mira get_day).") from error
+            log_date = local_log_date(entry.drunk_at, user.timezone)
+            return {"deleted": water_id, "day": await self._day(session, user, log_date)}
 
     async def delete_event(self, user_id: UUID, event_id: str) -> dict[str, Any]:
         async with self._session() as session:
@@ -1132,6 +1156,7 @@ class NutritionTools:
             weights=WeightService(SQLAlchemyWeightRepository(session), profiles),
             products=ProductService(SQLAlchemyProductRepository(session)),
             events=EventService(session),
+            water=WaterService(session),
         )
 
     @staticmethod
@@ -1167,6 +1192,7 @@ class NutritionTools:
             over=log_date < today,
             weigh_in=weigh_in,
             events=await services.events.on(user.id, log_date),
+            water=await services.water.on(user.id, log_date, user.timezone),
         )
 
     @staticmethod
@@ -1446,6 +1472,14 @@ def kcal_by_source(meals: list[Meal]) -> dict[str, float] | None:
     }
 
 
+def _water_view(entry: WaterEntry, zone: ZoneInfo) -> dict[str, Any]:
+    return {"id": str(entry.id), "time": _clock(entry.drunk_at, zone), "ml": entry.ml}
+
+
+def _water_ml(parts: _DayParts) -> int | None:
+    return sum(entry.ml for entry in parts.water) if parts.water else None
+
+
 def _event_view(event: DayEvent, zone: ZoneInfo) -> dict[str, Any]:
     return {
         "id": str(event.id),
@@ -1571,6 +1605,8 @@ def _day_view(parts: _DayParts, zone: ZoneInfo) -> dict[str, Any]:
         "exercises": [_exercise_view(exercise, zone) for exercise in exercises],
         "night_before": _night_view(night, zone) if night is not None else None,
         "events": [_event_view(event, zone) for event in parts.events],
+        "water_ml": _water_ml(parts),
+        "water": [_water_view(entry, zone) for entry in parts.water],
         "weight_kg": _number(parts.weigh_in.weight_kg, "0.01") if parts.weigh_in else None,
         "body_composition": _composition_view(parts.weigh_in) if parts.weigh_in else None,
         "steps": summary.steps,
@@ -1623,6 +1659,7 @@ _SUMMED_FIELDS = (
     "training_load",
     "sleep_hours",
     "awake_count",
+    "water_ml",
     "meals_count",
 )
 
@@ -1670,6 +1707,7 @@ def _range_row(parts: _DayParts) -> dict[str, Any]:
         "meals_count": len(parts.meals),
         "kcal_by_source": kcal_by_source(parts.meals),
         "events": [event.type.value for event in parts.events],
+        "water_ml": _water_ml(parts),
         "weight_kg": _number(parts.weigh_in.weight_kg, "0.01") if parts.weigh_in else None,
         "body_fat_pct": (_number(parts.weigh_in.body_fat_pct, "0.01") if parts.weigh_in else None),
         "muscle_kg": _number(parts.weigh_in.muscle_kg, "0.01") if parts.weigh_in else None,
@@ -1729,6 +1767,7 @@ def _range_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "sleep_hours_in_bed",
         "deep_minutes",
         "sleep_hr_avg",
+        "water_ml",
         "spent_kcal",
         "training_minutes",
         "training_kcal",
@@ -1768,8 +1807,8 @@ def _range_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
         },
         "averages": averages,
         "averages_note": (
-            "Comida y balance: media de los días completos. Pasos, sueño, peso y gasto: de los "
-            "días con dato. Entreno y comidas: de todos los días. sleep_hours es el tiempo "
+            "Comida y balance: media de los días completos. Pasos, sueño, peso, agua y gasto: de "
+            "los días con dato. Entreno y comidas: de todos los días. sleep_hours es el tiempo "
             "dormido si el reloj lo dio, si no el tiempo en la cama."
         ),
         "by_week": _by_week(rows),

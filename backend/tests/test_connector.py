@@ -392,6 +392,8 @@ async def _connect_and_record(client: AsyncClient) -> None:
         "find_product",
         "log_event",
         "delete_event",
+        "log_water",
+        "delete_water",
     }
 
     called = await client.post(
@@ -1537,3 +1539,36 @@ async def test_a_body_composition_that_cannot_be_is_refused(
             user_id, Decimal("70"), composition=BodyComposition(muscle_kg=Decimal("80"))
         )
     assert (await tools.read_day(user_id))["weight_kg"] is None
+
+
+# --------------------------------------------------------------------- water
+async def test_water_adds_up_by_madrid_day(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user_id = await add_user(session_factory, "a@example.com")
+
+    await tools.log_water(user_id, 500, when="2026-11-11T09:00")
+    # 00:30 in Madrid on the 12th is still the 11th in UTC: it belongs to the 12th.
+    await tools.log_water(user_id, 250, when="2026-11-12T00:30")
+    day = (await tools.log_water(user_id, 330, when="11:00"))["day"]
+
+    assert day["water_ml"] == 580
+    assert [entry["time"] for entry in day["water"]] == ["00:30", "11:00"]
+    week = await tools.read_range(user_id, week="esta")
+    assert week["totals"]["water_ml"] == 1080
+    assert week["averages"]["water_ml"] == 540
+
+    gone = await tools.delete_water(user_id, day["water"][0]["id"])
+    assert gone["day"]["water_ml"] == 330
+
+
+async def test_an_impossible_amount_of_water_is_refused(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user_id = await add_user(session_factory, "a@example.com")
+
+    with pytest.raises(ToolInputError, match="ml"):
+        await tools.log_water(user_id, 0)
+    with pytest.raises(ToolInputError, match="todavía no han llegado"):
+        await tools.log_water(user_id, 250, when="22:00")
+    assert (await tools.read_day(user_id))["water_ml"] is None
