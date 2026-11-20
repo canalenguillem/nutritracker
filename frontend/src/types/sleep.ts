@@ -15,4 +15,17 @@ export interface SleptNight {
   readonly quality: SleepQuality | null;
   readonly notes: string | null;
   readonly hours: number;
+  /** What the watch measured; all of it missing on nights logged by hand. */
+  readonly watch: {
+    readonly asleepMinutes: number | null;
+    readonly lightMinutes: number | null;
+    readonly deepMinutes: number | null;
+    readonly remMinutes: number | null;
+    readonly awakeCount: number | null;
+    readonly awakeMinutes: number | null;
+    readonly hrAvg: number | null;
+    readonly regularityOffsetMin: number | null;
+    readonly label: string | null;
+    readonly source: string | null;
+  };
 }

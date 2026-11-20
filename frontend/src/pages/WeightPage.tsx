@@ -6,6 +6,7 @@ import { useForm } from "react-hook-form";
 import { FormField } from "../components/FormField";
 import { PageLoader } from "../components/PageLoader";
 import { TargetProjection } from "../components/TargetProjection";
+import { LatestComposition } from "../components/LatestComposition";
 import { WeightChart } from "../components/WeightChart";
 import { getMealErrorMessage } from "../features/meals/mealErrors";
 import {
@@ -136,6 +137,8 @@ export const WeightPage = () => {
             </p>
           </article>
         ) : null}
+
+        <LatestComposition />
 
         <form className="add-meal__form" onSubmit={(event) => void onSubmit(event)} noValidate>
           {submissionError ? (

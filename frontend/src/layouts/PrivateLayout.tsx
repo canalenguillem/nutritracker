@@ -7,6 +7,7 @@ import { useAuth } from "../features/auth/useAuth";
 const SECTIONS = [
   { to: "/dashboard", label: "Hoy" },
   { to: "/weight", label: "Peso" },
+  { to: "/products", label: "Productos" },
   { to: "/profile", label: "Perfil" },
 ] as const;
 

@@ -5,7 +5,10 @@ import { DayPicker } from "../components/DayPicker";
 import { DayStrip } from "../components/DayStrip";
 import { ExerciseCard } from "../components/ExerciseCard";
 import { FastingWindow } from "../components/FastingWindow";
+import { IncidentsSection } from "../components/IncidentsSection";
 import { SleptNightCard } from "../components/SleptNightCard";
+import { SourceBreakdown } from "../components/SourceBreakdown";
+import { ScaleCard, WaterCard } from "../components/WaterAndScale";
 import { MacroTotals } from "../components/MacroTotals";
 import { MealCard } from "../components/MealCard";
 import { PageLoader } from "../components/PageLoader";
@@ -111,6 +114,7 @@ export const DashboardPage = () => {
             </div>
           </div>
           <MacroTotals macros={summary} />
+          <SourceBreakdown meals={meals} />
           <p className="dashboard__disclaimer">
             Los valores son estimaciones a partir de lo que has introducido.
           </p>
@@ -121,6 +125,8 @@ export const DashboardPage = () => {
         <div className="dashboard__rhythm">
           <FastingWindow summary={summary} />
           <SleptNightCard day={summary.logDate} isToday={isToday} />
+          <WaterCard day={summary.logDate} />
+          <ScaleCard day={summary.logDate} />
         </div>
 
         <div className="dashboard__meals">
@@ -164,6 +170,8 @@ export const DashboardPage = () => {
             />
           ))}
         </div>
+
+        <IncidentsSection day={summary.logDate} />
       </div>
     </section>
   );

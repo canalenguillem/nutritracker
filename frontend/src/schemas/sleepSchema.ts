@@ -10,6 +10,16 @@ export const sleptNightResponseSchema = z
     quality: sleepQualitySchema.nullable(),
     notes: z.string().nullable(),
     hours: z.string(),
+    asleep_minutes: z.number().int().nullable().default(null),
+    light_minutes: z.number().int().nullable().default(null),
+    deep_minutes: z.number().int().nullable().default(null),
+    rem_minutes: z.number().int().nullable().default(null),
+    awake_count: z.number().int().nullable().default(null),
+    awake_minutes: z.number().int().nullable().default(null),
+    hr_avg: z.number().int().nullable().default(null),
+    regularity_offset_min: z.number().int().nullable().default(null),
+    device_label: z.string().nullable().default(null),
+    source: z.string().nullable().default(null),
   })
   .passthrough();
 

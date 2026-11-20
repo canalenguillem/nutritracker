@@ -26,6 +26,7 @@ import {
   useMeal,
   useUpdateMeal,
 } from "../features/meals/useMeals";
+import { foodSourceOptions } from "../features/meals/foodSources";
 import { mealFormSchema } from "../schemas/mealSchema";
 import type { FoodEstimate, Meal, MealFormValues, MealItemFormValues } from "../types/meal";
 
@@ -38,6 +39,9 @@ const EMPTY_ITEM: MealItemFormValues = {
   fat_g: "",
   carbohydrates_g: "",
   alcohol_g: "",
+  source: "",
+  brand: "",
+  kcal_per_100g: "",
 };
 
 /** The form accepts the comma, so write the estimate the way it reads in Spanish. */
@@ -53,6 +57,10 @@ const toFormItems = (estimate: FoodEstimate): MealItemFormValues[] =>
     fat_g: toFieldValue(item.fatG),
     carbohydrates_g: toFieldValue(item.carbohydratesG),
     alcohol_g: item.alcoholG > 0 ? toFieldValue(item.alcoholG) : "",
+    // The app's estimator works from a description or a photo.
+    source: "estimated" as const,
+    brand: "",
+    kcal_per_100g: "",
   }));
 
 const pad = (value: number): string => String(value).padStart(2, "0");
@@ -158,6 +166,9 @@ export const AddMealPage = () => {
         fat_g: toFieldValue(item.fatG),
         carbohydrates_g: toFieldValue(item.carbohydratesG),
         alcohol_g: item.alcoholG > 0 ? toFieldValue(item.alcoholG) : "",
+        source: item.source ?? ("" as const),
+        brand: item.brand ?? "",
+        kcal_per_100g: item.kcalPer100g === null ? "" : toFieldValue(item.kcalPer100g),
       })),
     });
   }, [existingMeal.data, reset]);
@@ -287,6 +298,9 @@ export const AddMealPage = () => {
         fat_g: toFieldValue(item.fatG),
         carbohydrates_g: toFieldValue(item.carbohydratesG),
         alcohol_g: item.alcoholG > 0 ? toFieldValue(item.alcoholG) : "",
+        source: item.source ?? ("" as const),
+        brand: item.brand ?? "",
+        kcal_per_100g: item.kcalPer100g === null ? "" : toFieldValue(item.kcalPer100g),
       })),
       meal.items.map((item) => item.name).join(" + "),
     );
@@ -582,6 +596,40 @@ export const AddMealPage = () => {
                     placeholder="Solo bebidas"
                     error={errors.items?.[index]?.alcohol_g?.message}
                     {...register(`items.${index}.alcohol_g`)}
+                  />
+                </div>
+
+                <div className="meal-item-fields__origin">
+                  <div className="form-field">
+                    <label className="form-field__label" htmlFor={`item-source-${field.id}`}>
+                      Origen de las cifras
+                    </label>
+                    <select
+                      className="form-field__input"
+                      id={`item-source-${field.id}`}
+                      {...register(`items.${index}.source`)}
+                    >
+                      {foodSourceOptions.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <FormField
+                    label="Marca"
+                    type="text"
+                    placeholder="Solo si es de etiqueta"
+                    error={errors.items?.[index]?.brand?.message}
+                    {...register(`items.${index}.brand`)}
+                  />
+                  <FormField
+                    label="Kcal por 100 g"
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="De la etiqueta"
+                    error={errors.items?.[index]?.kcal_per_100g?.message}
+                    {...register(`items.${index}.kcal_per_100g`)}
                   />
                 </div>
 

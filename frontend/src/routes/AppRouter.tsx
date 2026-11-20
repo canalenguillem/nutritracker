@@ -12,6 +12,7 @@ import { DashboardPage } from "../pages/DashboardPage";
 import { HomePage } from "../pages/HomePage";
 import { LoginPage } from "../pages/LoginPage";
 import { ProfilePage } from "../pages/ProfilePage";
+import { ProductsPage } from "../pages/ProductsPage";
 import { WeightPage } from "../pages/WeightPage";
 import { GuestRoute } from "./GuestRoute";
 import { ProtectedRoute } from "./ProtectedRoute";
@@ -41,6 +42,7 @@ export const AppRouter = () => (
         <Route path="sleep/new" element={<AddSleepPage />} />
         <Route path="sleep/:entryId/edit" element={<AddSleepPage />} />
         <Route path="weight" element={<WeightPage />} />
+        <Route path="products" element={<ProductsPage />} />
         <Route path="profile" element={<ProfilePage />} />
         <Route path="conectar-claude" element={<ConnectClaudePage />} />
       </Route>

@@ -1,4 +1,5 @@
 import type { MealType } from "../../types/meal";
+import { formatThousands } from "../days/formatting";
 
 const mealTypeLabels: Readonly<Record<MealType, string>> = {
   breakfast: "Desayuno",
@@ -16,8 +17,8 @@ export const mealTypeOptions = [
 
 export const getMealTypeLabel = (mealType: MealType): string => mealTypeLabels[mealType];
 
-export const formatEnergy = (kcal: number): string =>
-  new Intl.NumberFormat("es-ES", { maximumFractionDigits: 0 }).format(kcal);
+/** Whole kcal with the thousands dot even at four digits: 2.650, as written here. */
+export const formatEnergy = (kcal: number): string => formatThousands(kcal);
 
 export const formatGrams = (grams: number): string =>
   new Intl.NumberFormat("es-ES", { maximumFractionDigits: 1 }).format(grams);

@@ -7,6 +7,7 @@ import {
   formatTime,
   getMealTypeLabel,
 } from "../features/meals/mealLabels";
+import { foodSourceLabels } from "../features/meals/foodSources";
 import type { Meal } from "../types/meal";
 
 interface MealCardProps {
@@ -33,6 +34,12 @@ export const MealCard = ({ meal, onDelete, isDeleting }: MealCardProps) => (
         <li key={item.id}>
           <span className="meal-card__item-name">
             {item.name}
+            {item.source ? (
+              <span className={`food-origin food-origin--${item.source}`}>
+                {foodSourceLabels[item.source]}
+                {item.source === "label" && item.brand ? ` · ${item.brand}` : ""}
+              </span>
+            ) : null}
             {item.macrosDisagree ? (
               <span
                 className="meal-card__mismatch"

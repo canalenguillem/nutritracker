@@ -29,6 +29,17 @@ class SleepEntryResponse(BaseModel):
     ended_at: datetime
     quality: SleepQuality | None
     notes: str | None
+    # What the watch measured, when the connector recorded it.
+    asleep_minutes: int | None = None
+    light_minutes: int | None = None
+    deep_minutes: int | None = None
+    rem_minutes: int | None = None
+    awake_count: int | None = None
+    awake_minutes: int | None = None
+    hr_avg: int | None = None
+    regularity_offset_min: int | None = None
+    device_label: str | None = None
+    source: str | None = None
 
     @field_serializer("started_at", "ended_at")
     def serialize_instant(self, moment: datetime) -> datetime:

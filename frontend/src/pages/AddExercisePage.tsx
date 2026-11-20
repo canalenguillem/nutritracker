@@ -5,6 +5,7 @@ import { useForm } from "react-hook-form";
 
 import { FormField } from "../components/FormField";
 import { PageLoader } from "../components/PageLoader";
+import { formatSeconds } from "../features/days/formatting";
 import { intensityOptions } from "../features/exercises/exerciseLabels";
 import {
   useCreateExercise,
@@ -20,6 +21,43 @@ import { exerciseFormSchema } from "../schemas/exerciseSchema";
 import type { ExerciseFormValues } from "../types/exercise";
 
 const pad = (value: number): string => String(value).padStart(2, "0");
+
+const EMPTY_WATCH: ExerciseFormValues["watch"] = {
+  deviceStart: "",
+  deviceDuration: "",
+  deviceKcalActive: "",
+  deviceKcalTotal: "",
+  hrAvg: "",
+  hrMax: "",
+  zoneLight: "",
+  zoneIntensive: "",
+  zoneAerobic: "",
+  zoneAnaerobic: "",
+  zoneVo2max: "",
+  aerobicTe: "",
+  anaerobicTe: "",
+  trainingLoad: "",
+  recoveryHours: "",
+  steps: "",
+  caloriesKind: "total",
+  adjusted: false,
+  adjustReason: "",
+};
+
+const textOf = (value: number | null): string => (value === null ? "" : String(value));
+const secondsText = (value: number | null): string =>
+  value === null ? "" : formatSeconds(value);
+const effectText = (value: number | null): string =>
+  value === null ? "" : value.toFixed(1).replace(".", ",");
+
+/** Mi Fitness names, in the order the app shows them. */
+const ZONE_FIELDS = [
+  ["zoneLight", "Ligero"],
+  ["zoneIntensive", "Intensivo"],
+  ["zoneAerobic", "Aeróbico"],
+  ["zoneAnaerobic", "Anaeróbico"],
+  ["zoneVo2max", "VO2 max"],
+] as const;
 
 const todayValue = (now: Date): string =>
   `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
@@ -58,11 +96,19 @@ export const AddExercisePage = () => {
       confirmedCalories: "",
       weightKg: "",
       notes: "",
+      watch: EMPTY_WATCH,
     },
   });
 
   /** The day the form is pointed at, which the date field can still change. */
   const writtenDay = watch("day");
+  const isAdjusted = watch("watch.adjusted");
+  const watchErrors = errors.watch;
+  const recorded = existing.data?.watch;
+  // Open the watch section when there is something in it.
+  const hasWatchData =
+    recorded !== undefined &&
+    (recorded.durationS !== null || recorded.hrAvg !== null || recorded.adjusted);
 
   const onSubmit = handleSubmit(async (values) => {
     setSubmissionError(null);
@@ -101,6 +147,33 @@ export const AddExercisePage = () => {
         exercise.confirmedCalories === null ? "" : String(exercise.confirmedCalories),
       weightKg: "",
       notes: exercise.notes ?? "",
+      watch: {
+        deviceStart:
+          exercise.watch.start === null
+            ? ""
+            : (() => {
+                const start = new Date(exercise.watch.start);
+                return `${pad2(start.getHours())}:${pad2(start.getMinutes())}`;
+              })(),
+        deviceDuration: secondsText(exercise.watch.durationS),
+        deviceKcalActive: textOf(exercise.watch.kcalActive),
+        deviceKcalTotal: textOf(exercise.watch.kcalTotal),
+        hrAvg: textOf(exercise.watch.hrAvg),
+        hrMax: textOf(exercise.watch.hrMax),
+        zoneLight: secondsText(exercise.watch.zones.light),
+        zoneIntensive: secondsText(exercise.watch.zones.intensive),
+        zoneAerobic: secondsText(exercise.watch.zones.aerobic),
+        zoneAnaerobic: secondsText(exercise.watch.zones.anaerobic),
+        zoneVo2max: secondsText(exercise.watch.zones.vo2max),
+        aerobicTe: effectText(exercise.watch.aerobicTe),
+        anaerobicTe: effectText(exercise.watch.anaerobicTe),
+        trainingLoad: textOf(exercise.watch.trainingLoad),
+        recoveryHours: textOf(exercise.watch.recoveryHours),
+        steps: textOf(exercise.steps),
+        caloriesKind: exercise.caloriesKind,
+        adjusted: exercise.watch.adjusted,
+        adjustReason: exercise.watch.adjustReason ?? "",
+      },
     });
   }, [existing.data, reset]);
 
@@ -199,6 +272,150 @@ export const AddExercisePage = () => {
               />
             ) : null}
           </div>
+
+          {isEditing ? (
+            <>
+              <div className="add-meal__when">
+                <div className="form-field">
+                  <label className="form-field__label" htmlFor="exercise-kind">
+                    Las calorías son
+                  </label>
+                  <select
+                    className="form-field__input"
+                    id="exercise-kind"
+                    {...register("watch.caloriesKind")}
+                  >
+                    <option value="active">Activas (solo el esfuerzo)</option>
+                    <option value="total">Totales (con el reposo)</option>
+                  </select>
+                </div>
+                <FormField
+                  label="Pasos de la sesión"
+                  type="text"
+                  inputMode="numeric"
+                  hint="Se descuentan de los pasos del día."
+                  error={watchErrors?.steps?.message}
+                  {...register("watch.steps")}
+                />
+              </div>
+
+              <div className="form-field">
+                <label className="exercise-adjusted">
+                  <input type="checkbox" {...register("watch.adjusted")} />
+                  Ajustado: la duración o las calorías no son las del reloj
+                </label>
+                {isAdjusted ? (
+                  <FormField
+                    label="Motivo"
+                    type="text"
+                    placeholder="Reloj parado 7 min tarde"
+                    error={watchErrors?.adjustReason?.message}
+                    {...register("watch.adjustReason")}
+                  />
+                ) : null}
+              </div>
+
+              <details className="watch-fields" open={hasWatchData}>
+                <summary>Lo que grabó el reloj</summary>
+
+                <div className="add-meal__when">
+                  <FormField
+                    label="Inicio"
+                    type="time"
+                    error={watchErrors?.deviceStart?.message}
+                    {...register("watch.deviceStart")}
+                  />
+                  <FormField
+                    label="Duración (mm:ss)"
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="54:44"
+                    error={watchErrors?.deviceDuration?.message}
+                    {...register("watch.deviceDuration")}
+                  />
+                  <FormField
+                    label="Kcal activas"
+                    type="text"
+                    inputMode="numeric"
+                    error={watchErrors?.deviceKcalActive?.message}
+                    {...register("watch.deviceKcalActive")}
+                  />
+                  <FormField
+                    label="Kcal totales"
+                    type="text"
+                    inputMode="numeric"
+                    error={watchErrors?.deviceKcalTotal?.message}
+                    {...register("watch.deviceKcalTotal")}
+                  />
+                </div>
+
+                <div className="add-meal__when">
+                  <FormField
+                    label="FC media"
+                    type="text"
+                    inputMode="numeric"
+                    error={watchErrors?.hrAvg?.message}
+                    {...register("watch.hrAvg")}
+                  />
+                  <FormField
+                    label="FC máxima"
+                    type="text"
+                    inputMode="numeric"
+                    error={watchErrors?.hrMax?.message}
+                    {...register("watch.hrMax")}
+                  />
+                </div>
+
+                <p className="watch-fields__group">Tiempo en cada zona (mm:ss)</p>
+                <div className="add-meal__when">
+                  {ZONE_FIELDS.map(([field, label]) => (
+                    <FormField
+                      key={field}
+                      label={label}
+                      type="text"
+                      inputMode="numeric"
+                      placeholder="0:00"
+                      error={watchErrors?.[field]?.message}
+                      {...register(`watch.${field}`)}
+                    />
+                  ))}
+                </div>
+
+                <div className="add-meal__when">
+                  <FormField
+                    label="Efecto aeróbico"
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="3,9"
+                    error={watchErrors?.aerobicTe?.message}
+                    {...register("watch.aerobicTe")}
+                  />
+                  <FormField
+                    label="Efecto anaeróbico"
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="2,1"
+                    error={watchErrors?.anaerobicTe?.message}
+                    {...register("watch.anaerobicTe")}
+                  />
+                  <FormField
+                    label="Carga (TL)"
+                    type="text"
+                    inputMode="numeric"
+                    error={watchErrors?.trainingLoad?.message}
+                    {...register("watch.trainingLoad")}
+                  />
+                  <FormField
+                    label="Recuperación (h)"
+                    type="text"
+                    inputMode="numeric"
+                    error={watchErrors?.recoveryHours?.message}
+                    {...register("watch.recoveryHours")}
+                  />
+                </div>
+              </details>
+            </>
+          ) : null}
 
           <div className="form-field">
             <label className="form-field__label" htmlFor="exercise-notes">

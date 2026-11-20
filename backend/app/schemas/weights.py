@@ -21,6 +21,13 @@ class WeightEntryResponse(BaseModel):
     weight_kg: Decimal
     measured_at: datetime
     notes: str | None
+    # What a bioimpedance scale adds, when it was recorded.
+    body_fat_pct: Decimal | None = None
+    muscle_kg: Decimal | None = None
+    water_pct: Decimal | None = None
+    visceral_fat: Decimal | None = None
+    bmr_kcal: int | None = None
+    source: str | None = None
 
     @field_serializer("measured_at")
     def serialize_measured_at(self, measured_at: datetime) -> datetime:

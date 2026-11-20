@@ -3226,3 +3226,377 @@ select.form-field__input {
   gap: 0.5rem;
   align-items: center;
 }
+
+/* ------------------------------------------------- watch, sleep, origins */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.exercise-card__watch {
+  margin: 0.2rem 0 0;
+  color: var(--color-ink-soft);
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.exercise-card__adjusted {
+  margin: 0;
+  color: var(--color-ink-soft);
+  font-size: 0.85rem;
+}
+
+.exercise-card__effort {
+  margin: 0;
+  color: var(--color-ink);
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.exercise-card__notes {
+  margin: 0;
+  color: var(--color-ink-soft);
+  font-size: 0.8rem;
+  font-style: italic;
+  line-height: 1.5;
+}
+
+.tag {
+  display: inline-block;
+  padding: 0.05rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  vertical-align: middle;
+}
+
+.tag--warning {
+  background: rgb(184 107 40 / 14%);
+  color: var(--color-warning);
+}
+
+/* A bar split in proportion: heart-rate zones, sleep phases, food origins. */
+.zone-bar {
+  display: grid;
+  gap: 0.45rem;
+  margin: 0.35rem 0;
+}
+
+.zone-bar__track {
+  display: flex;
+  height: 0.6rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--color-border);
+}
+
+.zone-bar__part {
+  min-width: 2px;
+}
+
+.zone-bar__legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.9rem;
+  margin: 0;
+  padding: 0;
+  color: var(--color-ink-soft);
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+  list-style: none;
+}
+
+.zone-bar__legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.zone-bar__dot {
+  display: inline-block;
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+}
+
+/* Mi Fitness's order, from easy to all-out. */
+.zone-bar__part--light {
+  background: #9cc9e6;
+}
+
+.zone-bar__part--intensive {
+  background: #7cc49a;
+}
+
+.zone-bar__part--aerobic {
+  background: #e8c55a;
+}
+
+.zone-bar__part--anaerobic {
+  background: #e99b55;
+}
+
+.zone-bar__part--vo2max {
+  background: var(--color-coral);
+}
+
+.sleep-phase--light {
+  background: #a9c6ea;
+}
+
+.sleep-phase--deep {
+  background: #3f5fa8;
+}
+
+.sleep-phase--rem {
+  background: #9a7fd1;
+}
+
+/* Where a food's figures came from. */
+.food-origin {
+  margin-left: 0.45rem;
+  padding: 0.05rem 0.4rem;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.food-origin--label {
+  background: var(--color-green-light);
+  color: var(--color-green-dark);
+}
+
+.food-origin--weighed {
+  background: #e3ecf7;
+  color: #2c4f7c;
+}
+
+.food-origin--estimated {
+  background: rgb(184 107 40 / 14%);
+  color: var(--color-warning);
+}
+
+.food-origin--recipe {
+  background: #efe8f7;
+  color: #5b3f86;
+}
+
+.food-origin-bar--label {
+  background: var(--color-green);
+}
+
+.food-origin-bar--weighed {
+  background: #6f95c6;
+}
+
+.food-origin-bar--estimated {
+  background: #e3a35f;
+}
+
+.food-origin-bar--recipe {
+  background: #9a7fd1;
+}
+
+.food-origin-bar--unknown {
+  background: #c8d0cb;
+}
+
+.source-breakdown {
+  display: grid;
+  gap: 0.45rem;
+  margin-top: 1rem;
+}
+
+.source-breakdown__label {
+  margin: 0;
+  color: var(--color-ink-soft);
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+/* ------------------------------------------------- exercise form */
+.exercise-adjusted {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  font-weight: 600;
+}
+
+.exercise-adjusted input {
+  width: 1.1rem;
+  height: 1.1rem;
+  accent-color: var(--color-green);
+}
+
+.watch-fields {
+  display: grid;
+  gap: 1rem;
+  padding: 1rem 1.15rem;
+  border: 1px solid var(--color-border);
+  border-radius: 1.1rem;
+  background: var(--color-paper);
+}
+
+.watch-fields[open] {
+  padding-bottom: 1.25rem;
+}
+
+.watch-fields summary {
+  cursor: pointer;
+  color: var(--color-green-dark);
+  font-weight: 700;
+}
+
+.watch-fields[open] summary {
+  margin-bottom: 1rem;
+}
+
+.watch-fields__group {
+  margin: 0.5rem 0 0;
+  color: var(--color-ink-soft);
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.meal-item-fields__origin {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+}
+
+/* ------------------------------------------------- products */
+.products__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.products__table th {
+  padding: 0.6rem 0.5rem;
+  border-bottom: 2px solid var(--color-border);
+  color: var(--color-ink-soft);
+  font-size: 0.78rem;
+  text-align: left;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.products__table td {
+  padding: 0.7rem 0.5rem;
+  border-bottom: 1px solid var(--color-border);
+  vertical-align: top;
+}
+
+.products__unit {
+  display: block;
+  color: var(--color-ink-soft);
+  font-size: 0.75rem;
+}
+
+.products__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.products__row--editing .form-field__input {
+  min-width: 5rem;
+  padding: 0.5rem 0.6rem;
+}
+
+.products__row--editing td:first-child {
+  display: grid;
+  gap: 0.4rem;
+}
+
+/* On a phone each product is a card, with the column names beside the figures. */
+@media (max-width: 45rem) {
+  .products__table thead {
+    display: none;
+  }
+
+  .products__table,
+  .products__table tbody,
+  .products__table tr,
+  .products__table td {
+    display: block;
+    width: 100%;
+  }
+
+  .products__table tr {
+    margin-bottom: 0.9rem;
+    padding: 0.9rem 1rem;
+    border: 1px solid var(--color-border);
+    border-radius: 1.1rem;
+    background: var(--color-paper);
+  }
+
+  .products__table td {
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.3rem 0;
+    border: none;
+  }
+
+  .products__table td[data-label]::before {
+    content: attr(data-label);
+    color: var(--color-ink-soft);
+    font-size: 0.8rem;
+  }
+
+  .products__table td:first-child::before {
+    content: none;
+  }
+
+  .products__table td:first-child {
+    display: block;
+  }
+
+  .products__row--editing td:first-child {
+    display: grid;
+  }
+
+  .products__actions {
+    justify-content: flex-start;
+    margin-top: 0.4rem;
+  }
+}
+
+/* <details> does not lay its content out as a grid everywhere: space the rows by hand. */
+.watch-fields > .add-meal__when + .add-meal__when,
+.watch-fields > .add-meal__when + .watch-fields__group {
+  margin-top: 1rem;
+}
+
+.watch-fields__group + .add-meal__when {
+  margin-top: 0.5rem;
+}
+
+/* The edit link's look, on a button. */
+button.meal-card__edit {
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.products__table td {
+  white-space: nowrap;
+}
+
+.products__table td:first-child,
+.products__table td[data-label="Marca"] {
+  white-space: normal;
+}

@@ -10,6 +10,18 @@ const toNight = (response: SleptNightResponse): SleptNight => ({
   quality: response.quality,
   notes: response.notes,
   hours: Number(response.hours),
+  watch: {
+    asleepMinutes: response.asleep_minutes,
+    lightMinutes: response.light_minutes,
+    deepMinutes: response.deep_minutes,
+    remMinutes: response.rem_minutes,
+    awakeCount: response.awake_count,
+    awakeMinutes: response.awake_minutes,
+    hrAvg: response.hr_avg,
+    regularityOffsetMin: response.regularity_offset_min,
+    label: response.device_label,
+    source: response.source,
+  },
 });
 
 const previousDay = (isoDay: string): string => {
