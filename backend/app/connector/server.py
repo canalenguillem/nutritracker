@@ -33,6 +33,7 @@ from app.models.enums import (
 )
 from app.services.exercises import ExerciseDetails
 from app.services.sleep import SleepDetails
+from app.services.weights import BodyComposition
 
 INSTRUCTIONS = """\
 Conector de NutriTrack, el diario de comida, ejercicio, pasos y sueño de la persona, con sus
@@ -83,8 +84,10 @@ SUEÑO (captura del reloj o «me acosté a las…»):
 
 PESO (foto de la báscula o «peso 107,2»):
 - `log_weight` con los kilos. Uno por día: otro el mismo día sustituye al anterior. Si no dicen
-  la hora, no la pongas. Comenta la tendencia (trend_kg, change_7_days_kg), no la cifra suelta:
-  el peso de un día sube y baja con el agua.
+  la hora, no la pongas. Si es la báscula de bioimpedancia (Healthkeep), pasa también grasa,
+  músculo, agua, grasa visceral, basal y source; no las pongas en notes.
+- Comenta la tendencia (trend_kg, change_7_days_kg), no la cifra suelta: el peso de un día
+  sube y baja con el agua, y la grasa de bioimpedancia todavía más.
 
 INCIDENCIAS (un calambre, despertarse de noche, un dolor, un síntoma):
 - `log_event` con type, la hora si la dice (o el día) y lo que cuente en notes. Si se despertó
@@ -554,14 +557,42 @@ def build_connector(
         weight_kg: Annotated[float, Field(ge=25, le=350, description="Kilos de la báscula.")],
         when: When = None,
         notes: Annotated[str | None, Field(max_length=500)] = None,
+        body_fat_pct: Annotated[float | None, Field(description="% de grasa.")] = None,
+        muscle_kg: Annotated[float | None, Field(description="Masa muscular, kg.")] = None,
+        water_pct: Annotated[float | None, Field(description="% de agua.")] = None,
+        visceral_fat: Annotated[float | None, Field(description="Grasa visceral (nivel).")] = None,
+        bmr_kcal: Annotated[int | None, Field(description="Metabolismo basal de la báscula.")] = (
+            None
+        ),
+        source: Annotated[str | None, Field(max_length=60, description="«Healthkeep»")] = None,
     ) -> dict[str, Any]:
         """Guarda un pesaje y devuelve la tendencia. Uno por día: otro ese día lo sustituye.
 
-        get_day y get_range muestran el peso de cada día.
-        Ejemplo: log_weight(weight_kg=107.2) o log_weight(weight_kg=106.8, when="07:05",
-        notes="en ayunas").
+        Si la báscula da composición corporal, pásala; solo se guarda lo que venga.
+        get_day y get_range muestran el peso, la grasa y el músculo de cada día.
+        Ejemplo: log_weight(weight_kg=106.8, when="07:05", body_fat_pct=33.4, muscle_kg=67.5,
+        water_pct=48.9, visceral_fat=15, bmr_kcal=2030, source="Healthkeep").
         """
-        return await _run(tools.log_weight(_user_id(), _decimal(weight_kg), when=when, notes=notes))
+
+        def tenth(value: float | None) -> Decimal | None:
+            return Decimal(str(value)).quantize(Decimal("0.1")) if value is not None else None
+
+        return await _run(
+            tools.log_weight(
+                _user_id(),
+                _decimal(weight_kg),
+                when=when,
+                notes=notes,
+                composition=BodyComposition(
+                    body_fat_pct=tenth(body_fat_pct),
+                    muscle_kg=_decimal(muscle_kg) if muscle_kg is not None else None,
+                    water_pct=tenth(water_pct),
+                    visceral_fat=tenth(visceral_fat),
+                    bmr_kcal=bmr_kcal,
+                    source=(source or "").strip() or None,
+                ),
+            )
+        )
 
     @server.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=True))
     async def save_recipe(

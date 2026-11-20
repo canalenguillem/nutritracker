@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field, fields
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from uuid import UUID
@@ -25,10 +25,27 @@ class WeightEntryNotFoundError(Exception):
 
 
 @dataclass(frozen=True)
+class BodyComposition:
+    """What a bioimpedance scale reports beside the weight, all of it optional."""
+
+    body_fat_pct: Decimal | None = None
+    muscle_kg: Decimal | None = None
+    water_pct: Decimal | None = None
+    visceral_fat: Decimal | None = None
+    bmr_kcal: int | None = None
+    source: str | None = None
+
+
+def composition_of(entry: WeightEntry) -> BodyComposition:
+    return BodyComposition(**{f.name: getattr(entry, f.name) for f in fields(BodyComposition)})
+
+
+@dataclass(frozen=True)
 class NewWeightEntry:
     weight_kg: Decimal
     measured_at: datetime
     notes: str | None = None
+    composition: BodyComposition = field(default_factory=BodyComposition)
 
 
 @dataclass(frozen=True)
@@ -58,14 +75,15 @@ class WeightService:
         self._profiles = profiles
 
     async def record(self, user: User, data: NewWeightEntry) -> WeightEntry:
-        entry = await self._weights.add(
-            WeightEntry(
-                user_id=user.id,
-                weight_kg=data.weight_kg,
-                measured_at=naive_utc(data.measured_at),
-                notes=_clean_notes(data.notes),
-            )
+        entry = WeightEntry(
+            user_id=user.id,
+            weight_kg=data.weight_kg,
+            measured_at=naive_utc(data.measured_at),
+            notes=_clean_notes(data.notes),
         )
+        for part in fields(BodyComposition):
+            setattr(entry, part.name, getattr(data.composition, part.name))
+        entry = await self._weights.add(entry)
         await self._sync_current_weight(user)
         return entry
 

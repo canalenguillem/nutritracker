@@ -36,6 +36,7 @@ from app.models.exercise import Exercise
 from app.models.meal import Meal, MealItem
 from app.models.recipe import Recipe
 from app.models.user import User
+from app.models.weight import WeightEntry
 from app.repositories.daily_logs import SQLAlchemyDailyLogRepository
 from app.repositories.exercises import SQLAlchemyExerciseRepository
 from app.repositories.meals import SQLAlchemyMealRepository
@@ -83,7 +84,12 @@ from app.services.sleep import (
     details_of,
     hours_of,
 )
-from app.services.weights import NewWeightEntry, WeightService
+from app.services.weights import (
+    BodyComposition,
+    NewWeightEntry,
+    WeightService,
+    composition_of,
+)
 
 # A photo sent a little after the plate was finished is normal; one dated well
 # into the future is a mistake, most likely a time read on the wrong day.
@@ -155,7 +161,7 @@ class _DayParts:
     #: Judged on this tool's clock, so a test's fixed "now" holds everywhere.
     over: bool
     #: The scale that morning, if the person weighed in.
-    weight_kg: Decimal | None = None
+    weigh_in: WeightEntry | None = None
     events: list[DayEvent] = field(default_factory=list)
 
 
@@ -636,6 +642,7 @@ class NutritionTools:
         weight_kg: Decimal,
         when: str | None = None,
         notes: str | None = None,
+        composition: BodyComposition | None = None,
     ) -> dict[str, Any]:
         """Record a weigh-in, replacing any other on that day.
 
@@ -644,6 +651,8 @@ class NutritionTools:
         """
         if not MIN_WEIGHT_KG <= weight_kg <= MAX_WEIGHT_KG:
             raise ToolInputError(f"{weight_kg} kg no parece un peso real.")
+        body = composition or BodyComposition()
+        _check_composition(body, weight_kg)
 
         async with self._session() as session:
             user = await self._user(session, user_id)
@@ -661,7 +670,10 @@ class NutritionTools:
                 await weights.delete_entry(user, entry.id)
             await session.flush()
             entry = await weights.record(
-                user, NewWeightEntry(weight_kg=weight_kg, measured_at=moment, notes=notes)
+                user,
+                NewWeightEntry(
+                    weight_kg=weight_kg, measured_at=moment, notes=notes, composition=body
+                ),
             )
             await session.flush()
             history = await weights.history(user)
@@ -673,6 +685,7 @@ class NutritionTools:
                 "date": log_date.isoformat(),
                 "time": _clock(entry.measured_at, zone),
                 "weight_kg": _number(entry.weight_kg, "0.01"),
+                **_composition_view(entry),
             },
             "replaced_previous": bool(replaced),
             "trend": {
@@ -1144,7 +1157,7 @@ class NutritionTools:
         night = await services.sleep.night_of(user, log_date)
         today = self._now().astimezone(_zone(user)).date()
         status = await services.status.of(user, log_date, meals, today)
-        weight = await self._weight_on(services.weights, user, log_date)
+        weigh_in = await self._weigh_in_on(services.weights, user, log_date)
         return _DayParts(
             summary,
             meals,
@@ -1152,18 +1165,20 @@ class NutritionTools:
             night,
             status,
             over=log_date < today,
-            weight_kg=weight,
+            weigh_in=weigh_in,
             events=await services.events.on(user.id, log_date),
         )
 
     @staticmethod
-    async def _weight_on(weights: WeightService, user: User, log_date: date) -> Decimal | None:
+    async def _weigh_in_on(
+        weights: WeightService, user: User, log_date: date
+    ) -> WeightEntry | None:
         readings = [
             entry
             for entry in await weights.list_entries(user)
             if local_log_date(entry.measured_at, user.timezone) == log_date
         ]
-        return readings[-1].weight_kg if readings else None
+        return readings[-1] if readings else None
 
 
 # ---------------------------------------------------------------------- views
@@ -1324,6 +1339,26 @@ def _counted_calories(
     if details.device_kcal_active is not None:
         return float(details.device_kcal_active), CaloriesKind.ACTIVE
     return None, kind or CaloriesKind.TOTAL
+
+
+def _check_composition(body: BodyComposition, weight_kg: Decimal) -> None:
+    check_range(body.body_fat_pct, 3, 75, "body_fat_pct")
+    check_range(body.muscle_kg, 10, 200, "muscle_kg")
+    check_range(body.water_pct, 20, 80, "water_pct")
+    check_range(body.visceral_fat, 1, 60, "visceral_fat")
+    check_range(body.bmr_kcal, 500, 5_000, "bmr_kcal")
+    if body.muscle_kg is not None and body.muscle_kg >= weight_kg:
+        raise ToolInputError(
+            f"muscle_kg ({body.muscle_kg}) no puede ser el peso entero ({weight_kg} kg)."
+        )
+
+
+def _composition_view(entry: WeightEntry) -> dict[str, Any]:
+    return {
+        name: (_number(value, "0.01") if isinstance(value, Decimal) else value)
+        for name, value in vars(composition_of(entry)).items()
+        if value is not None
+    }
 
 
 def _check_sleep(details: SleepDetails, minutes_in_bed: int) -> None:
@@ -1536,7 +1571,8 @@ def _day_view(parts: _DayParts, zone: ZoneInfo) -> dict[str, Any]:
         "exercises": [_exercise_view(exercise, zone) for exercise in exercises],
         "night_before": _night_view(night, zone) if night is not None else None,
         "events": [_event_view(event, zone) for event in parts.events],
-        "weight_kg": _number(parts.weight_kg, "0.01"),
+        "weight_kg": _number(parts.weigh_in.weight_kg, "0.01") if parts.weigh_in else None,
+        "body_composition": _composition_view(parts.weigh_in) if parts.weigh_in else None,
         "steps": summary.steps,
         "steps_in_training": summary.steps_in_training,
         "steps_for_daily_living": summary.steps_for_daily_living,
@@ -1634,7 +1670,9 @@ def _range_row(parts: _DayParts) -> dict[str, Any]:
         "meals_count": len(parts.meals),
         "kcal_by_source": kcal_by_source(parts.meals),
         "events": [event.type.value for event in parts.events],
-        "weight_kg": _number(parts.weight_kg, "0.01"),
+        "weight_kg": _number(parts.weigh_in.weight_kg, "0.01") if parts.weigh_in else None,
+        "body_fat_pct": (_number(parts.weigh_in.body_fat_pct, "0.01") if parts.weigh_in else None),
+        "muscle_kg": _number(parts.weigh_in.muscle_kg, "0.01") if parts.weigh_in else None,
         "complete": parts.status.complete,
         "complete_source": parts.status.source,
         "note": parts.status.note,
@@ -1699,9 +1737,23 @@ def _range_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
     averages |= {field: average(field, rows) for field in (*by_day, "meals_count")}
 
     weighed = [row for row in rows if row["weight_kg"] is not None]
+
+    def first_and_last(name: str) -> dict[str, Any]:
+        measured = [row[name] for row in rows if row[name] is not None]
+        if not measured:
+            return {"first": None, "last": None, "change": None}
+        change = (
+            _number(Decimal(str(measured[-1])) - Decimal(str(measured[0])), "0.01")
+            if len(measured) >= 2
+            else None
+        )
+        return {"first": measured[0], "last": measured[-1], "change": change}
+
     return {
         "days": rows,
         "totals": {field: total(field, rows) for field in _SUMMED_FIELDS},
+        "body_fat_pct": first_and_last("body_fat_pct"),
+        "muscle_kg": first_and_last("muscle_kg"),
         "weight": {
             "first_kg": weighed[0]["weight_kg"] if weighed else None,
             "last_kg": weighed[-1]["weight_kg"] if weighed else None,

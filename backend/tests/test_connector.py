@@ -1479,3 +1479,61 @@ async def test_an_incident_that_cannot_be_is_refused(
     saved = await tools.log_event(user_id, EventType.OTRO, notes="mareo")
     with pytest.raises(ToolInputError, match="ninguna incidencia"):
         await tools.delete_event(other_id, saved["saved"]["id"])
+
+
+# ---------------------------------------------------------- body composition
+async def test_what_the_scale_says_beside_the_weight_is_kept(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    from app.services.weights import BodyComposition
+
+    user_id = await add_user(session_factory, "a@example.com")
+    await tools.log_weight(
+        user_id,
+        Decimal("108.10"),
+        when="2026-11-09T07:00",
+        composition=BodyComposition(body_fat_pct=Decimal("34.0"), muscle_kg=Decimal("67.20")),
+    )
+    # A morning on the old scale: weight only.
+    await tools.log_weight(user_id, Decimal("107.80"), when="2026-11-10T07:00")
+
+    result = await tools.log_weight(
+        user_id,
+        Decimal("107.20"),
+        when="07:05",
+        composition=BodyComposition(
+            body_fat_pct=Decimal("33.4"),
+            muscle_kg=Decimal("67.50"),
+            water_pct=Decimal("48.9"),
+            visceral_fat=Decimal("15"),
+            bmr_kcal=2030,
+            source="Healthkeep",
+        ),
+    )
+
+    assert result["saved"]["body_fat_pct"] == 33.4
+    assert result["saved"]["source"] == "Healthkeep"
+    day = await tools.read_day(user_id)
+    assert day["body_composition"]["bmr_kcal"] == 2030
+    assert (await tools.read_day(user_id, "2026-11-10"))["body_composition"] == {}
+    week = await tools.read_range(user_id, week="esta")
+    assert week["body_fat_pct"] == {"first": 34.0, "last": 33.4, "change": -0.6}
+    assert week["muscle_kg"] == {"first": 67.2, "last": 67.5, "change": 0.3}
+
+
+async def test_a_body_composition_that_cannot_be_is_refused(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    from app.services.weights import BodyComposition
+
+    user_id = await add_user(session_factory, "a@example.com")
+
+    with pytest.raises(ToolInputError, match="body_fat_pct"):
+        await tools.log_weight(
+            user_id, Decimal("107"), composition=BodyComposition(body_fat_pct=Decimal("90"))
+        )
+    with pytest.raises(ToolInputError, match="muscle_kg"):
+        await tools.log_weight(
+            user_id, Decimal("70"), composition=BodyComposition(muscle_kg=Decimal("80"))
+        )
+    assert (await tools.read_day(user_id))["weight_kg"] is None
