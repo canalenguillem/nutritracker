@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime
 from typing import Annotated
 from uuid import UUID
 
@@ -6,10 +6,12 @@ from fastapi import APIRouter, HTTPException, Query, status
 
 from app.api.deps import CurrentUserDependency, ExerciseServiceDependency
 from app.schemas.exercises import (
+    WATCH_FIELDS,
     ExerciseCreateRequest,
     ExerciseResponse,
     ExerciseUpdateRequest,
 )
+from app.services.daily_logs import naive_utc
 from app.services.exercises import ExerciseChanges, ExerciseNotFoundError, NewExercise
 
 router = APIRouter(prefix="/exercises", tags=["exercises"])
@@ -83,6 +85,18 @@ async def update_exercise(
         exercise = await service.update_exercise(user, exercise_id, changes)
     except ExerciseNotFoundError as error:
         raise _not_found() from error
+
+    # The watch's figures go straight onto the exercise, and only those sent:
+    # a form that does not show a field must never wipe it.
+    sent = payload.model_fields_set
+    for name in WATCH_FIELDS:
+        if name in sent:
+            value = getattr(payload, name)
+            setattr(exercise, name, naive_utc(value) if isinstance(value, datetime) else value)
+    if "calories_kind" in sent and payload.calories_kind is not None:
+        exercise.calories_kind = payload.calories_kind
+    if "adjusted" in sent and not payload.adjusted:
+        exercise.adjust_reason = None
 
     return ExerciseResponse.model_validate(exercise)
 

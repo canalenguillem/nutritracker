@@ -17,6 +17,7 @@ from app.api.deps import (
 )
 from app.core.errors import ApiError
 from app.models.base import utc_now
+from app.models.meal import Meal, MealItem
 from app.schemas.analysis import (
     ClarificationQuestionResponse,
     EstimatedItemResponse,
@@ -50,7 +51,20 @@ router = APIRouter(prefix="/meals", tags=["meals"])
 LogDateQuery = Annotated[date | None, Query(alias="date")]
 
 
-def _to_new_item(item: MealItemRequest) -> NewMealItem:
+_ORIGIN_FIELDS = ("source", "brand", "kcal_per_100g")
+
+
+def _to_new_item(item: MealItemRequest, stored: MealItem | None = None) -> NewMealItem:
+    """The food as sent; where it came from is kept from the stored one unless sent.
+
+    The connector records the origin of each food, and a page that does not
+    know about it must not wipe it when it saves the meal.
+    """
+    sent = item.model_fields_set
+    origin = {
+        name: getattr(item, name) if name in sent or stored is None else getattr(stored, name)
+        for name in _ORIGIN_FIELDS
+    }
     return NewMealItem(
         name=item.name,
         quantity=item.quantity,
@@ -60,7 +74,14 @@ def _to_new_item(item: MealItemRequest) -> NewMealItem:
         fat_g=item.fat_g,
         carbohydrates_g=item.carbohydrates_g,
         alcohol_g=item.alcohol_g,
+        source=origin["source"],
+        brand=origin["brand"],
+        kcal_per_100g=origin["kcal_per_100g"],
     )
+
+
+def _stored_by_name(meal: Meal) -> dict[str, MealItem]:
+    return {item.name.strip().casefold(): item for item in meal.items}
 
 
 @router.get("", response_model=list[MealResponse])
@@ -221,13 +242,20 @@ async def update_meal(
     user: CurrentUserDependency,
     service: MealServiceDependency,
 ) -> MealResponse:
+    try:
+        stored = _stored_by_name(await service.get_meal(user, meal_id))
+    except MealNotFoundError as error:
+        raise _not_found() from error
+
     changes = MealChanges(
         meal_type=payload.meal_type,
         eaten_at=payload.eaten_at,
         notes=payload.notes,
         notes_provided="notes" in payload.model_fields_set,
         items=(
-            [_to_new_item(item) for item in payload.items] if payload.items is not None else None
+            [_to_new_item(item, stored.get(item.name.strip().casefold())) for item in payload.items]
+            if payload.items is not None
+            else None
         ),
     )
 

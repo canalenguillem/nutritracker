@@ -15,6 +15,8 @@ export const mealStatusSchema = z.enum([
   "cancelled",
 ]);
 
+export const foodSourceSchema = z.enum(["label", "weighed", "estimated", "recipe"]);
+
 export const mealItemResponseSchema = z
   .object({
     id: z.string().uuid(),
@@ -29,6 +31,9 @@ export const mealItemResponseSchema = z
     user_confirmed: z.boolean(),
     kcal_from_macros: z.string(),
     macros_disagree: z.boolean(),
+    source: foodSourceSchema.nullable().default(null),
+    brand: z.string().nullable().default(null),
+    kcal_per_100g: z.string().nullable().default(null),
   })
   .passthrough();
 
@@ -110,6 +115,10 @@ export const mealItemFormSchema = z.object({
   carbohydrates_g: amountField("Indica los carbohidratos."),
   // Blank means none, which is what almost everything eaten carries.
   alcohol_g: amountField("Indica los gramos de alcohol.", { allowBlank: true }),
+  // Where the figures came from; blank is unknown. Kept as it was unless changed.
+  source: z.union([foodSourceSchema, z.literal("")]),
+  brand: z.string().trim().max(120, "La marca es demasiado larga."),
+  kcal_per_100g: amountField("Indica unas kcal por 100 g válidas.", { allowBlank: true }),
 });
 
 export const mealFormSchema = z.object({

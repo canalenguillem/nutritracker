@@ -37,11 +37,16 @@ export interface MacroCheck {
   readonly macrosDisagree: boolean;
 }
 
+export type FoodSource = "label" | "weighed" | "estimated" | "recipe";
+
 export interface MealItem extends Macros, MacroCheck {
   readonly id: string;
   readonly name: string;
   readonly quantity: number;
   readonly unit: string;
+  readonly source: FoodSource | null;
+  readonly brand: string | null;
+  readonly kcalPer100g: number | null;
 }
 
 export interface Meal extends Macros {

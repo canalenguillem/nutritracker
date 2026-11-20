@@ -4,7 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_serializer
 
-from app.models.enums import MealSource, MealStatus, MealType
+from app.models.enums import FoodSource, MealSource, MealStatus, MealType
 from app.services.nutrition_check import kcal_from_macros, macros_disagree
 
 MAX_AMOUNT = Decimal("999999.99")
@@ -24,6 +24,12 @@ class MealItemRequest(BaseModel):
     carbohydrates_g: Decimal = Amount
     #: Grams of pure alcohol, which is where a drink's energy comes from.
     alcohol_g: Decimal = OptionalAmount
+    #: Where the figures came from. Left out, an edit keeps what the food had.
+    source: FoodSource | None = None
+    brand: str | None = Field(default=None, max_length=120)
+    kcal_per_100g: Decimal | None = Field(
+        default=None, ge=Decimal("0"), le=Decimal("900"), decimal_places=2
+    )
 
 
 class MealCreateRequest(BaseModel):
@@ -53,6 +59,9 @@ class MealItemResponse(BaseModel):
     carbohydrates_g: Decimal
     alcohol_g: Decimal
     user_confirmed: bool
+    source: FoodSource | None = None
+    brand: str | None = None
+    kcal_per_100g: Decimal | None = None
 
     @computed_field
     def kcal_from_macros(self) -> Decimal:

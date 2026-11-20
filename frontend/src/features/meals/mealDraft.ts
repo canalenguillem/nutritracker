@@ -74,7 +74,19 @@ export const loadDraft = (): MealDraft | null => {
       return null;
     }
 
-    return draft;
+    // Drafts kept before foods carried their origin lack those fields.
+    return {
+      ...draft,
+      values: {
+        ...draft.values,
+        items: (draft.values.items ?? []).map((item) => ({
+          ...item,
+          source: item.source ?? "",
+          brand: item.brand ?? "",
+          kcal_per_100g: item.kcal_per_100g ?? "",
+        })),
+      },
+    };
   } catch {
     return null;
   }

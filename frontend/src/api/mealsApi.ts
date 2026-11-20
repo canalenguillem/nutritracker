@@ -50,6 +50,24 @@ const toMealItem = (response: MealItemResponse): MealItem => ({
   alcoholG: Number(response.alcohol_g),
   kcalFromMacros: Number(response.kcal_from_macros),
   macrosDisagree: response.macros_disagree,
+  source: response.source,
+  brand: response.brand,
+  kcalPer100g: response.kcal_per_100g === null ? null : Number(response.kcal_per_100g),
+});
+
+/** Every item says where it came from, so saving never loses it. */
+const toItemPayload = (item: MealFormValues["items"][number]) => ({
+  name: item.name.trim(),
+  quantity: toAmount(item.quantity),
+  unit: item.unit.trim(),
+  kcal: toAmount(item.kcal),
+  protein_g: toAmount(item.protein_g),
+  fat_g: toAmount(item.fat_g),
+  carbohydrates_g: toAmount(item.carbohydrates_g),
+  alcohol_g: toAmount(item.alcohol_g || "0"),
+  source: item.source === "" ? null : item.source,
+  brand: item.brand.trim() || null,
+  kcal_per_100g: item.kcal_per_100g.trim() ? toAmount(item.kcal_per_100g) : null,
 });
 
 const toMeal = (response: MealResponse): Meal => ({
@@ -128,16 +146,7 @@ export const createMeal = async (values: MealFormValues): Promise<Meal> => {
     meal_type: values.mealType,
     eaten_at: toInstant(values.day, values.time),
     notes: values.notes.trim() || null,
-    items: values.items.map((item) => ({
-      name: item.name.trim(),
-      quantity: toAmount(item.quantity),
-      unit: item.unit.trim(),
-      kcal: toAmount(item.kcal),
-      protein_g: toAmount(item.protein_g),
-      fat_g: toAmount(item.fat_g),
-      carbohydrates_g: toAmount(item.carbohydrates_g),
-      alcohol_g: toAmount(item.alcohol_g || "0"),
-    })),
+    items: values.items.map(toItemPayload),
   });
 
   return toMeal(mealResponseSchema.parse(response.data));
@@ -160,16 +169,7 @@ export const updateMeal = async ({
     meal_type: values.mealType,
     eaten_at: toInstant(values.day, values.time),
     notes: values.notes.trim() || null,
-    items: values.items.map((item) => ({
-      name: item.name.trim(),
-      quantity: toAmount(item.quantity),
-      unit: item.unit.trim(),
-      kcal: toAmount(item.kcal),
-      protein_g: toAmount(item.protein_g),
-      fat_g: toAmount(item.fat_g),
-      carbohydrates_g: toAmount(item.carbohydrates_g),
-      alcohol_g: toAmount(item.alcohol_g || "0"),
-    })),
+    items: values.items.map(toItemPayload),
   });
 
   return toMeal(mealResponseSchema.parse(response.data));
