@@ -3,7 +3,7 @@ from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from uuid import UUID
 
-from app.models.enums import MealSource, MealStatus, MealType
+from app.models.enums import FoodSource, MealSource, MealStatus, MealType
 from app.models.meal import Meal, MealItem
 from app.models.user import User
 from app.repositories.daily_logs import DailyLogRepository
@@ -31,6 +31,9 @@ class NewMealItem:
     fat_g: Decimal
     carbohydrates_g: Decimal
     alcohol_g: Decimal = Decimal("0")
+    source: FoodSource | None = None
+    brand: str | None = None
+    kcal_per_100g: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -247,6 +250,9 @@ def _to_item(data: NewMealItem) -> MealItem:
         carbohydrates_g=_round(data.carbohydrates_g),
         alcohol_g=_round(data.alcohol_g),
         user_confirmed=True,
+        source=data.source,
+        brand=(data.brand or "").strip() or None,
+        kcal_per_100g=data.kcal_per_100g,
     )
 
 

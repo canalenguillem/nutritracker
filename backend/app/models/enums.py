@@ -60,6 +60,19 @@ class CaloriesKind(StrEnum):
     ACTIVE = "active"
 
 
+class FoodSource(StrEnum):
+    """Where a food's figures came from, which says how far to trust them."""
+
+    #: Read off the packet.
+    LABEL = "label"
+    #: Weighed, with the figures of a generic food table.
+    WEIGHED = "weighed"
+    #: Judged by eye or from a photo.
+    ESTIMATED = "estimated"
+    #: A share of a kept dish.
+    RECIPE = "recipe"
+
+
 class SleepQuality(StrEnum):
     POOR = "poor"
     FAIR = "fair"

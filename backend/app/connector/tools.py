@@ -24,6 +24,7 @@ from app.models.enums import (
     CaloriesKind,
     ExerciseIntensity,
     ExerciseSource,
+    FoodSource,
     MealSource,
     MealType,
     SleepQuality,
@@ -36,6 +37,7 @@ from app.models.user import User
 from app.repositories.daily_logs import SQLAlchemyDailyLogRepository
 from app.repositories.exercises import SQLAlchemyExerciseRepository
 from app.repositories.meals import SQLAlchemyMealRepository
+from app.repositories.products import SQLAlchemyProductRepository
 from app.repositories.recipes import SQLAlchemyRecipeRepository
 from app.repositories.sleep import SQLAlchemySleepRepository
 from app.repositories.user_profiles import SQLAlchemyUserProfileRepository
@@ -57,6 +59,7 @@ from app.services.meals import MealChanges, MealNotFoundError, MealService, NewM
 from app.services.met_cache import RedisMetCache
 from app.services.met_lookup import OpenAIMetLookup
 from app.services.nutrition_check import kcal_from_macros, macros_disagree
+from app.services.products import ProductService
 from app.services.profiles import ProfileService
 from app.services.recipes import (
     NewRecipe,
@@ -120,6 +123,9 @@ class FoodItem:
     fat_g: Decimal
     carbohydrates_g: Decimal
     alcohol_g: Decimal = Decimal("0")
+    source: FoodSource | None = None
+    brand: str | None = None
+    kcal_per_100g: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -132,6 +138,7 @@ class _Services:
     recipes: RecipeService
     status: DayStatusService
     weights: WeightService
+    products: ProductService
 
 
 @dataclass(frozen=True)
@@ -549,6 +556,26 @@ class NutritionTools:
             "day": day,
         }
 
+    async def find_product(self, user_id: UUID, query: str) -> dict[str, Any]:
+        async with self._session() as session:
+            user = await self._user(session, user_id)
+            found = await self._services(session).products.find(user.id, query)
+            return {
+                "products": [
+                    {
+                        "name": product.name,
+                        "brand": product.brand,
+                        "per_100": product.unit,
+                        "kcal": _number(product.kcal, "0.1"),
+                        "protein_g": _number(product.protein_g, "0.1"),
+                        "fat_g": _number(product.fat_g, "0.1"),
+                        "carbohydrates_g": _number(product.carbohydrates_g, "0.1"),
+                        "alcohol_g": _number(product.alcohol_g, "0.1") or None,
+                    }
+                    for product in found[:20]
+                ]
+            }
+
     async def log_weight(
         self,
         user_id: UUID,
@@ -796,6 +823,9 @@ class NutritionTools:
                         "Así la comida se quedaría sin nada; bórrala con delete_meal."
                     )
                 new_items = kept
+                await self._services(session).products.remember(
+                    user.id, [_to_new_item(item) for item in [*(items or []), *(add_items or [])]]
+                )
 
             moment = None
             if when is not None and when.strip():
@@ -858,12 +888,20 @@ class NutritionTools:
                 raise ToolInputError(f"Como mucho {MAX_RANGE_DAYS} días de una vez.")
 
             rows = []
+            meals: list[Meal] = []
             day = first
             while day <= last:
-                rows.append(_range_row(await self._day_parts(session, user, day)))
+                parts = await self._day_parts(session, user, day)
+                rows.append(_range_row(parts))
+                meals += parts.meals
                 day += timedelta(days=1)
 
-        return {"from": first.isoformat(), "to": last.isoformat(), **_range_summary(rows)}
+        return {
+            "from": first.isoformat(),
+            "to": last.isoformat(),
+            **_range_summary(rows),
+            "kcal_by_source": kcal_by_source(meals),
+        }
 
     async def log_recipe_batch(
         self,
@@ -973,7 +1011,9 @@ class NutritionTools:
                 and _signature([_stored_item(item) for item in meal.items]) == wanted
             ):
                 return meal, True
-        return await meals.create_meal(user, data), False
+        meal = await meals.create_meal(user, data)
+        await self._services(session).products.remember(user.id, data.items)
+        return meal, False
 
     def _moment_on(
         self, text: str, zone: ZoneInfo, log_date: date, *, planned: bool = False
@@ -1023,6 +1063,7 @@ class NutritionTools:
             recipes=RecipeService(SQLAlchemyRecipeRepository(session)),
             status=DayStatusService(daily_logs),
             weights=WeightService(SQLAlchemyWeightRepository(session), profiles),
+            products=ProductService(SQLAlchemyProductRepository(session)),
         )
 
     @staticmethod
@@ -1091,6 +1132,9 @@ def _to_new_item(item: FoodItem) -> NewMealItem:
         fat_g=item.fat_g,
         carbohydrates_g=item.carbohydrates_g,
         alcohol_g=item.alcohol_g,
+        source=item.source,
+        brand=item.brand,
+        kcal_per_100g=item.kcal_per_100g,
     )
 
 
@@ -1104,6 +1148,9 @@ def _stored_item(item: MealItem) -> NewMealItem:
         fat_g=item.fat_g,
         carbohydrates_g=item.carbohydrates_g,
         alcohol_g=item.alcohol_g,
+        source=item.source,
+        brand=item.brand,
+        kcal_per_100g=item.kcal_per_100g,
     )
 
 
@@ -1263,10 +1310,42 @@ def _meal_view(meal: Meal, zone: ZoneInfo) -> dict[str, Any]:
         "fat_g": _number(meal.fat_g),
         "carbohydrates_g": _number(meal.carbohydrates_g),
         "alcohol_g": _number(meal.alcohol_g) or None,
-        "items": [
-            f"{item.name} ({_number(item.quantity, '0.01')} {item.unit}, {_number(item.kcal)} kcal)"
-            for item in meal.items
-        ],
+        "items": [_item_label(item) for item in meal.items],
+    }
+
+
+SOURCE_LABELS = {
+    FoodSource.LABEL: "etiqueta",
+    FoodSource.WEIGHED: "pesado",
+    FoodSource.ESTIMATED: "estimado",
+    FoodSource.RECIPE: "receta",
+}
+
+
+def _item_label(item: MealItem) -> str:
+    """One line per food, with where its figures came from when it is known."""
+    origin = [
+        part
+        for part in (item.brand, SOURCE_LABELS.get(item.source) if item.source else None)
+        if part
+    ]
+    said = f"{_number(item.quantity, '0.01')} {item.unit}, {_number(item.kcal)} kcal"
+    return f"{item.name} ({said}{'; ' + ', '.join(origin) if origin else ''})"
+
+
+def kcal_by_source(meals: list[Meal]) -> dict[str, float] | None:
+    """The share of the kcal from each kind of source, in percent, to see how much to trust."""
+    totals: dict[str, Decimal] = {}
+    for meal in meals:
+        for item in meal.items:
+            key = item.source.value if item.source is not None else "unknown"
+            totals[key] = totals.get(key, Decimal("0")) + item.kcal
+    eaten = sum(totals.values(), Decimal("0"))
+    if eaten <= 0:
+        return None
+    return {
+        key: float((value * 100 / eaten).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
+        for key, value in sorted(totals.items(), key=lambda pair: -pair[1])
     }
 
 
@@ -1380,6 +1459,7 @@ def _day_view(parts: _DayParts, zone: ZoneInfo) -> dict[str, Any]:
             "alcohol_g": _number(summary.alcohol_g) or None,
         },
         "meals": [_meal_view(meal, zone) for meal in meals],
+        "kcal_by_source": kcal_by_source(meals),
         "exercises": [_exercise_view(exercise, zone) for exercise in exercises],
         "night_before": _night_view(night, zone) if night is not None else None,
         "weight_kg": _number(parts.weight_kg, "0.01"),
@@ -1478,6 +1558,7 @@ def _range_row(parts: _DayParts) -> dict[str, Any]:
         "sleep_hr_avg": parts.night.entry.hr_avg if parts.night else None,
         "awake_count": parts.night.entry.awake_count if parts.night else None,
         "meals_count": len(parts.meals),
+        "kcal_by_source": kcal_by_source(parts.meals),
         "weight_kg": _number(parts.weight_kg, "0.01"),
         "complete": parts.status.complete,
         "complete_source": parts.status.source,

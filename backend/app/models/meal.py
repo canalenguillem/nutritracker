@@ -6,7 +6,7 @@ from sqlalchemy import Date, DateTime, Enum, ForeignKey, Index, Integer, Numeric
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
-from app.models.enums import MealSource, MealStatus, MealType
+from app.models.enums import FoodSource, MealSource, MealStatus, MealType
 
 
 class DailyLog(Base, UUIDPrimaryKeyMixin, TimestampMixin):
@@ -82,5 +82,12 @@ class MealItem(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     confidence: Mapped[Decimal | None] = mapped_column(Numeric(4, 3), nullable=True)
     assumptions_json: Mapped[str | None] = mapped_column(Text(), nullable=True)
     user_confirmed: Mapped[bool] = mapped_column(default=False)
+    #: Where the figures came from; empty on foods logged before it was asked.
+    source: Mapped[FoodSource | None] = mapped_column(
+        Enum(FoodSource, name="food_source", native_enum=False, create_constraint=True),
+        nullable=True,
+    )
+    brand: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    kcal_per_100g: Mapped[Decimal | None] = mapped_column(Numeric(7, 2), nullable=True)
 
     meal: Mapped[Meal] = relationship(back_populates="items")

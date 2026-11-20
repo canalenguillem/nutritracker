@@ -13,6 +13,7 @@ from app.models.enums import (
 from app.models.exercise import Exercise
 from app.models.meal import DailyLog, Meal, MealItem
 from app.models.oauth import OAuthClient, OAuthGrant
+from app.models.product import Product
 from app.models.recipe import Recipe, RecipeIngredient
 from app.models.sleep import SleepEntry
 from app.models.user import AuthIdentity, RefreshToken, User, UserProfile
@@ -34,6 +35,7 @@ __all__ = [
     "MealType",
     "OAuthClient",
     "OAuthGrant",
+    "Product",
     "Recipe",
     "RecipeIngredient",
     "RefreshToken",

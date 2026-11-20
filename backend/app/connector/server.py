@@ -23,7 +23,7 @@ from starlette.applications import Starlette
 from app.connector.oauth import NutriTrackOAuthProvider
 from app.connector.tools import FoodItem, NutritionTools, ToolInputError
 from app.core.config import Settings
-from app.models.enums import CaloriesKind, ExerciseIntensity, MealType, SleepQuality
+from app.models.enums import CaloriesKind, ExerciseIntensity, FoodSource, MealType, SleepQuality
 from app.services.exercises import ExerciseDetails
 from app.services.sleep import SleepDetails
 
@@ -42,6 +42,10 @@ COMIDA (foto del plato, de la etiqueta o una descripción):
    planificada: entonces planned=true. Si no te dicen qué comida es, no pongas meal_type: se
    deduce de la hora (desayuno hasta 11:30, comida hasta 15:30, tentempié hasta 19:30, cena
    después, y tentempié de 00:00 a 05:00).
+   En cada alimento pon source: label si lo lees de la etiqueta (con brand y kcal_per_100g),
+   weighed si está pesado y las kcal son de tabla, estimated si es a ojo o por la foto. Los de
+   etiqueta se guardan como producto: antes de leer otra vez una etiqueta conocida, busca con
+   `find_product`. get_day da kcal_by_source, el % de kcal de cada origen.
 4. Contesta en una o dos líneas: qué has guardado, sus kcal y lo que queda del día. Menciona solo
    los supuestos que cambien mucho la cifra (el aceite, la salsa, el tamaño de la ración).
 
@@ -114,6 +118,19 @@ class Food(BaseModel):
     fat_g: Annotated[float, Field(ge=0, le=5_000)]
     carbohydrates_g: Annotated[float, Field(ge=0, le=5_000)]
     alcohol_g: Annotated[float, Field(ge=0, le=5_000)] = 0
+    source: Annotated[
+        Literal["label", "weighed", "estimated"] | None,
+        Field(
+            description=(
+                "De dónde salen las cifras: label (etiqueta), weighed (pesado, kcal de tabla) "
+                "o estimated (a ojo o por foto)."
+            )
+        ),
+    ] = None
+    brand: Annotated[str | None, Field(max_length=120, description="Marca, si la hay.")] = None
+    kcal_per_100g: Annotated[
+        float | None, Field(ge=0, le=900, description="De la etiqueta, si sale.")
+    ] = None
 
 
 class Watch(BaseModel):
@@ -199,6 +216,9 @@ def _food_item(food: Food) -> FoodItem:
         fat_g=_decimal(food.fat_g),
         carbohydrates_g=_decimal(food.carbohydrates_g),
         alcohol_g=_decimal(food.alcohol_g),
+        source=FoodSource(food.source) if food.source else None,
+        brand=(food.brand or "").strip() or None,
+        kcal_per_100g=_decimal(food.kcal_per_100g) if food.kcal_per_100g is not None else None,
     )
 
 
@@ -466,6 +486,18 @@ def build_connector(
                 ),
             )
         )
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    async def find_product(
+        query: Annotated[str, Field(min_length=1, max_length=120, description="Nombre o marca.")],
+    ) -> dict[str, Any]:
+        """Busca productos ya leídos de una etiqueta, con kcal y macros por 100 g (o ml).
+
+        Se guardan solos al registrar un alimento con source="label". Para apuntar uno,
+        escala sus cifras a la cantidad comida y pásalo con source="label".
+        Ejemplo: find_product(query="nata central lechera").
+        """
+        return await _run(tools.find_product(_user_id(), query))
 
     @server.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=True))
     async def log_weight(

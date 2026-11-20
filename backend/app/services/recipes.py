@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 from uuid import UUID
 
+from app.models.enums import FoodSource
 from app.models.recipe import Recipe, RecipeIngredient
 from app.repositories.recipes import RecipeRepository
 from app.services.meals import NewMealItem
@@ -107,6 +108,7 @@ def portion_of(
         fat_g=share.fat_g,
         carbohydrates_g=share.carbohydrates_g,
         alcohol_g=share.alcohol_g,
+        source=FoodSource.RECIPE,
     )
     return item, unit
 

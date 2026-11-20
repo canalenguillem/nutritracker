@@ -389,6 +389,7 @@ async def _connect_and_record(client: AsyncClient) -> None:
         "log_recipe_batch",
         "log_weight",
         "update_exercise",
+        "find_product",
     }
 
     called = await client.post(
@@ -442,7 +443,7 @@ async def test_a_kept_dish_is_shared_out_by_servings(
     result = await tools.log_recipe(user_id, "pollo al CURRY", servings=Decimal("1.25"))
 
     assert result["saved"]["kcal"] == 778  # 2490 * 1.25 / 4 = 778.125
-    assert result["saved"]["items"] == ["Pollo al curry (1.25 raciones, 778 kcal)"]
+    assert result["saved"]["items"] == ["Pollo al curry (1.25 raciones, 778 kcal; receta)"]
 
 
 async def test_grams_need_the_cooked_weight(
@@ -1308,3 +1309,115 @@ async def test_the_week_adds_hard_minutes_and_training_load(
         {"week_of": "2026-11-02", "training_load": 266, "high_zone_minutes": 44, "days": 7},
         {"week_of": "2026-11-09", "training_load": 133, "high_zone_minutes": 22, "days": 4},
     ]
+
+
+# ---------------------------------------------------------------- food source
+CREAM = {
+    "name": "Nata líquida 38 %",
+    "quantity": 40,
+    "unit": "g",
+    "kcal": 145,
+    "protein_g": 0.8,
+    "fat_g": 15.2,
+    "carbohydrates_g": 1.2,
+}
+
+
+async def test_each_food_says_where_its_figures_came_from(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    from app.models.enums import FoodSource
+
+    user_id = await add_user(session_factory, "a@example.com")
+    await tools.save_recipe(user_id, "Café con nata", Decimal("1"), CREAM_COFFEE)
+
+    await tools.log_meal(
+        user_id,
+        [
+            FoodItem(
+                **{
+                    **food(**CREAM).__dict__,
+                    "source": FoodSource.LABEL,
+                    "brand": "Central Lechera Asturiana",
+                }
+            ),
+            FoodItem(
+                **{
+                    **food(
+                        name="Pan", kcal=255, protein_g=8, fat_g=2, carbohydrates_g=50, quantity=100
+                    ).__dict__,
+                    "source": FoodSource.ESTIMATED,
+                }
+            ),
+        ],
+        when="08:00",
+    )
+    day = (await tools.log_recipe(user_id, "Café con nata", servings=Decimal("1"), when="10:00"))[
+        "day"
+    ]
+    # A food logged before anyone asked where it came from.
+    day = (await tools.log_meal(user_id, [food(**COFFEE)], when="11:00"))["day"]
+
+    # 145 + 255 + 255 + 60 = 715 kcal.
+    assert day["kcal_by_source"] == {
+        "estimated": 35.7,
+        "recipe": 35.7,
+        "label": 20.3,
+        "unknown": 8.4,
+    }
+    assert day["meals"][0]["items"][0] == (
+        "Nata líquida 38 % (40.0 g, 145 kcal; Central Lechera Asturiana, etiqueta)"
+    )
+    week = await tools.read_range(user_id, week="esta")
+    assert week["kcal_by_source"] == day["kcal_by_source"]
+
+
+async def test_a_packet_read_once_is_found_again_per_hundred_grams(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    from app.models.enums import FoodSource
+
+    user_id = await add_user(session_factory, "a@example.com")
+    other_id = await add_user(session_factory, "b@example.com")
+    label = FoodItem(
+        **{**food(**CREAM).__dict__, "source": FoodSource.LABEL, "brand": "Central Lechera"}
+    )
+    await tools.log_meal(user_id, [label], when="07:00")
+    # The same packet again, read with a slightly different figure: the latest wins.
+    again = FoodItem(**{**label.__dict__, "kcal": Decimal("146"), "kcal_per_100g": Decimal("365")})
+    await tools.log_meal(user_id, [again], when="10:00")
+    # Weighed foods are not packets.
+    await tools.log_meal(
+        user_id, [FoodItem(**{**food().__dict__, "source": FoodSource.WEIGHED})], when="13:00"
+    )
+
+    found = (await tools.find_product(user_id, "nata central"))["products"]
+
+    assert found == [
+        {
+            "name": "Nata líquida 38 %",
+            "brand": "Central Lechera",
+            "per_100": "g",
+            "kcal": 365.0,
+            "protein_g": 2.0,
+            "fat_g": 38.0,
+            "carbohydrates_g": 3.0,
+            "alcohol_g": None,
+        }
+    ]
+    assert (await tools.find_product(user_id, "lentejas"))["products"] == []
+    assert (await tools.find_product(other_id, "nata"))["products"] == []
+
+
+async def test_a_swapped_food_keeps_its_source_on_update(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    from app.models.enums import FoodSource
+
+    user_id = await add_user(session_factory, "a@example.com")
+    labelled = FoodItem(**{**food(**CREAM).__dict__, "source": FoodSource.LABEL})
+    saved = (await tools.log_meal(user_id, [labelled, food()], when="08:00"))["saved"]
+
+    result = await tools.update_meal(user_id, saved["id"], when="08:10")
+
+    assert result["day"]["kcal_by_source"] == {"unknown": 74.3, "label": 25.7}
