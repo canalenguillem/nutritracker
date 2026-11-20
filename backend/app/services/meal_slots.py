@@ -2,22 +2,20 @@ from datetime import time
 
 from app.models.enums import MealType
 
-# Spanish hours: breakfast early, a mid-morning bite, lunch well after one,
-# an afternoon snack and dinner from eight. Night-time eating past two in the
-# morning is not anybody's dinner, so it counts as a snack.
+# Spanish hours: breakfast until half past eleven, lunch until half past three,
+# an afternoon snack and dinner from half past seven. Eating in the small hours
+# is nobody's dinner, so until five it counts as a snack.
 _SLOTS: tuple[tuple[time, MealType], ...] = (
-    (time(2, 0), MealType.SNACK),
     (time(5, 0), MealType.BREAKFAST),
-    (time(11, 0), MealType.SNACK),
-    (time(13, 0), MealType.LUNCH),
-    (time(17, 0), MealType.SNACK),
-    (time(20, 0), MealType.DINNER),
+    (time(11, 30), MealType.LUNCH),
+    (time(15, 30), MealType.SNACK),
+    (time(19, 30), MealType.DINNER),
 )
 
 
 def meal_type_at(local_time: time) -> MealType:
     """The meal a time of day stands for, read on the person's own clock."""
-    chosen = MealType.DINNER  # from midnight until two, still last night's dinner
+    chosen = MealType.SNACK  # from midnight until five
     for start, meal_type in _SLOTS:
         if local_time >= start:
             chosen = meal_type

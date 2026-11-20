@@ -73,6 +73,8 @@ from app.services.weights import NewWeightEntry, WeightService
 # A photo sent a little after the plate was finished is normal; one dated well
 # into the future is a mistake, most likely a time read on the wrong day.
 FUTURE_TOLERANCE = timedelta(minutes=15)
+#: How far ahead a meal can be planned.
+MAX_PLANNED_AHEAD = timedelta(days=7)
 MAX_STEPS = 200_000
 MIN_WEIGHT_KG, MAX_WEIGHT_KG = Decimal("25"), Decimal("350")
 MAX_RANGE_DAYS = 31
@@ -154,11 +156,14 @@ def _two(value: float) -> Decimal:
     return Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
-def resolve_moment(text: str | None, zone: ZoneInfo, now: datetime) -> datetime:
+def resolve_moment(
+    text: str | None, zone: ZoneInfo, now: datetime, *, planned: bool = False
+) -> datetime:
     """When something happened, as an aware time on the person's clock.
 
-    A bare "HH:MM" means the last time the clock showed it: a dinner at 22:00
-    reported at half past midnight was yesterday's.
+    A bare "HH:MM" is always today. A time still to come is refused unless the
+    meal is planned: moving it to yesterday without a word, as this once did,
+    filed a lunch announced in the morning under the day before.
     """
     local_now = now.astimezone(zone)
     if text is None or not text.strip():
@@ -169,20 +174,29 @@ def resolve_moment(text: str | None, zone: ZoneInfo, now: datetime) -> datetime:
         if len(cleaned) <= 5 and ":" in cleaned:
             clock = time.fromisoformat(cleaned.zfill(5))
             moment = datetime.combine(local_now.date(), clock, tzinfo=zone)
-            if moment > local_now + FUTURE_TOLERANCE:
-                moment -= timedelta(days=1)
-            return moment
-
-        parsed = datetime.fromisoformat(cleaned)
+        else:
+            parsed = datetime.fromisoformat(cleaned)
+            moment = parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=zone)
     except ValueError as error:
         raise ToolInputError(
             f"No entiendo la hora «{text}». Usa «HH:MM» o «AAAA-MM-DDTHH:MM»."
         ) from error
 
-    moment = parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=zone)
-    if moment > local_now + FUTURE_TOLERANCE:
-        raise ToolInputError(f"«{text}» está en el futuro; revisa el día o la hora.")
+    _check_not_ahead(moment, local_now, text, planned=planned)
     return moment.astimezone(zone)
+
+
+def _check_not_ahead(moment: datetime, local_now: datetime, text: str, *, planned: bool) -> None:
+    if moment <= local_now + FUTURE_TOLERANCE:
+        return
+    if not planned:
+        raise ToolInputError(
+            f"Las {text.strip()} todavía no han llegado: pasa la hora real o deja when vacío "
+            "si es ahora. Si fue otro día, usa «AAAA-MM-DDTHH:MM»; si es una comida "
+            "planificada, pasa planned=true."
+        )
+    if moment > local_now + MAX_PLANNED_AHEAD:
+        raise ToolInputError("Solo se planifica hasta una semana vista.")
 
 
 def resolve_bedtime(text: str, zone: ZoneInfo, woke_up: datetime) -> datetime:
@@ -199,7 +213,7 @@ def resolve_bedtime(text: str, zone: ZoneInfo, woke_up: datetime) -> datetime:
     return resolve_moment(cleaned, zone, woke_up)
 
 
-def resolve_day(text: str | None, zone: ZoneInfo, now: datetime) -> date:
+def resolve_day(text: str | None, zone: ZoneInfo, now: datetime, *, planned: bool = False) -> date:
     today = now.astimezone(zone).date()
     if text is None or not text.strip():
         return today
@@ -213,7 +227,7 @@ def resolve_day(text: str | None, zone: ZoneInfo, now: datetime) -> date:
         day = date.fromisoformat(cleaned)
     except ValueError as error:
         raise ToolInputError(f"No entiendo el día «{text}». Usa «AAAA-MM-DD».") from error
-    if day > today:
+    if day > today and not (planned and day <= today + MAX_PLANNED_AHEAD):
         raise ToolInputError(f"{day.isoformat()} todavía no ha llegado.")
     return day
 
@@ -261,6 +275,7 @@ class NutritionTools:
         when: str | None = None,
         meal_type: MealType | None = None,
         notes: str | None = None,
+        planned: bool = False,
     ) -> dict[str, Any]:
         if not items:
             raise ToolInputError("Una comida necesita al menos un alimento.")
@@ -269,7 +284,7 @@ class NutritionTools:
         async with self._session() as session:
             user = await self._user(session, user_id)
             zone = _zone(user)
-            moment = resolve_moment(when, zone, self._now())
+            moment = resolve_moment(when, zone, self._now(), planned=planned)
             chosen_type = meal_type or meal_type_at(moment.time())
 
             meal, retried = await self._save_meal(
@@ -531,6 +546,7 @@ class NutritionTools:
         when: str | None = None,
         meal_type: MealType | None = None,
         notes: str | None = None,
+        planned: bool = False,
     ) -> dict[str, Any]:
         """Record a share of a kept dish as a meal, with anything eaten alongside it."""
         extras = extra_items or []
@@ -546,7 +562,7 @@ class NutritionTools:
                 raise ToolInputError(str(error)) from error
 
             zone = _zone(user)
-            moment = resolve_moment(when, zone, self._now())
+            moment = resolve_moment(when, zone, self._now(), planned=planned)
             meal, retried = await self._save_meal(
                 session,
                 user,
@@ -631,6 +647,7 @@ class NutritionTools:
         items: list[FoodItem] | None = None,
         add_items: list[FoodItem] | None = None,
         remove_item_names: list[str] | None = None,
+        planned: bool = False,
     ) -> dict[str, Any]:
         """Change a meal in place: same id, only what was passed changes.
 
@@ -676,7 +693,7 @@ class NutritionTools:
 
             moment = None
             if when is not None and when.strip():
-                moment = self._moment_on(when, zone, old_date)
+                moment = self._moment_on(when, zone, old_date, planned=planned)
 
             await meals.update_meal(
                 user,
@@ -753,6 +770,7 @@ class NutritionTools:
         end: str | None = None,
         weekdays: list[int] | None = None,
         skip_if_exists: bool = True,
+        planned: bool = False,
     ) -> dict[str, Any]:
         """The same kept dish at the same hours on several days, all or nothing."""
         if days and (start or end):
@@ -770,9 +788,10 @@ class NutritionTools:
             services = self._services(session)
 
             if days:
-                chosen = sorted({resolve_day(text, zone, now) for text in days})
+                chosen = sorted({resolve_day(text, zone, now, planned=planned) for text in days})
             elif start:
-                first, last = resolve_day(start, zone, now), resolve_day(end, zone, now)
+                first = resolve_day(start, zone, now, planned=planned)
+                last = resolve_day(end, zone, now, planned=planned)
                 if first > last:
                     raise ToolInputError(f"{first.isoformat()} va después de {last.isoformat()}.")
                 chosen = [first + timedelta(days=n) for n in range((last - first).days + 1)]
@@ -796,10 +815,10 @@ class NutritionTools:
 
             # Days and hours are sorted, so the last serving is the one that could be ahead.
             latest = datetime.combine(chosen[-1], clocks[-1], tzinfo=zone)
-            if latest > now.astimezone(zone) + FUTURE_TOLERANCE:
+            if not planned and latest > now.astimezone(zone) + FUTURE_TOLERANCE:
                 raise ToolInputError(
                     f"{latest.strftime('%Y-%m-%d %H:%M')} todavía no ha llegado. "
-                    "No se ha guardado nada."
+                    "No se ha guardado nada (si es un plan, pasa planned=true)."
                 )
 
             created: list[dict[str, Any]] = []
@@ -850,15 +869,16 @@ class NutritionTools:
                 return meal, True
         return await meals.create_meal(user, data), False
 
-    def _moment_on(self, text: str, zone: ZoneInfo, log_date: date) -> datetime:
+    def _moment_on(
+        self, text: str, zone: ZoneInfo, log_date: date, *, planned: bool = False
+    ) -> datetime:
         """A new time for something already on a day: a bare "HH:MM" keeps that day."""
         cleaned = text.strip()
         if len(cleaned) <= 5 and ":" in cleaned:
             moment = datetime.combine(log_date, parse_clock(cleaned), tzinfo=zone)
-            if moment > self._now().astimezone(zone) + FUTURE_TOLERANCE:
-                raise ToolInputError(f"«{text}» de ese día está en el futuro.")
+            _check_not_ahead(moment, self._now().astimezone(zone), cleaned, planned=planned)
             return moment
-        return resolve_moment(cleaned, zone, self._now())
+        return resolve_moment(cleaned, zone, self._now(), planned=planned)
 
     # ------------------------------------------------------------------ helpers
     def _now(self) -> datetime:

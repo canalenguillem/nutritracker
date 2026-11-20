@@ -12,8 +12,11 @@ La Fase 17 lleva el diario a Claude:
   Claude estima alimentos, cantidades y macros, y lo guarda sin pasar por el
   formulario. El estimador de la app sigue ahí, pero ya no hace falta.
 - Si no se dice qué comida es, se deduce de la hora en el reloj de la cuenta:
-  desayuno de 5 a 11, comida de 13 a 17, cena de 20 a 2 y tentempié en los
-  huecos. Una hora suelta que todavía no ha llegado hoy se entiende de ayer.
+  desayuno de 5 a 11:30, comida hasta las 15:30, tentempié hasta las 19:30,
+  cena después y tentempié de madrugada. Una hora suelta es siempre de hoy: si
+  todavía no ha llegado, la herramienta lo rechaza en vez de pasarla a ayer en
+  silencio, salvo que se marque como comida planificada (`planned=true`). Para
+  otro día se da la fecha completa.
 - Las calorías tienen que cuadrar con los macros también aquí: si no, no se
   guarda nada y Claude recibe qué alimento falla para corregirlo.
 - Pasos del día, a partir de una captura de Google Fit o del reloj. Con pasos,

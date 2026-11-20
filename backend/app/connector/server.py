@@ -35,8 +35,11 @@ COMIDA (foto del plato, de la etiqueta o una descripción):
 2. Calcula kcal, proteínas, grasas, hidratos y alcohol de cada alimento. Las kcal tienen que
    cuadrar con 4/4/9 y 7 por gramo de alcohol: si no cuadran, la herramienta no guarda nada.
 3. Llama a `log_meal` SIN preguntar antes. Si no te dicen la hora, no la pongas: se usa la de
-   ahora. Si no te dicen qué comida es, no pongas meal_type: se deduce de la hora (desayuno,
-   comida, cena o tentempié). Si te dicen «esto fue la cena de anoche», pon la hora.
+   ahora. «HH:MM» es siempre hoy; para otro día pon «AAAA-MM-DDTHH:MM» («la cena de anoche»
+   → la fecha de ayer). Una hora que aún no ha llegado da error, salvo que sea una comida
+   planificada: entonces planned=true. Si no te dicen qué comida es, no pongas meal_type: se
+   deduce de la hora (desayuno hasta 11:30, comida hasta 15:30, tentempié hasta 19:30, cena
+   después, y tentempié de 00:00 a 05:00).
 4. Contesta en una o dos líneas: qué has guardado, sus kcal y lo que queda del día. Menciona solo
    los supuestos que cambien mucho la cifra (el aceite, la salsa, el tamaño de la ración).
 
@@ -111,12 +114,16 @@ When = Annotated[
     str | None,
     Field(
         description=(
-            "Hora local, «HH:MM» (la última vez que el reloj la marcó) o «AAAA-MM-DDTHH:MM». "
-            "Omítela si fue ahora."
+            "Hora local: «HH:MM» (siempre hoy) o «AAAA-MM-DDTHH:MM» (otro día). "
+            "Omítela si fue ahora. Una hora que aún no ha llegado da error."
         )
     ),
 ]
 Day = Annotated[str | None, Field(description="«AAAA-MM-DD», «hoy» o «ayer». Por defecto hoy.")]
+Planned = Annotated[
+    bool,
+    Field(description="True solo para una comida planificada, con hora que aún no ha llegado."),
+]
 
 
 def _decimal(value: float) -> Decimal:
@@ -181,6 +188,7 @@ def build_connector(
             Field(description="Solo si la persona lo dice; si no, se deduce de la hora."),
         ] = None,
         notes: Annotated[str | None, Field(max_length=2000)] = None,
+        planned: Planned = False,
     ) -> dict[str, Any]:
         """Guarda una comida con sus alimentos y devuelve cómo va el día.
 
@@ -193,6 +201,7 @@ def build_connector(
                 when=when,
                 meal_type=MealType(meal_type) if meal_type else None,
                 notes=notes,
+                planned=planned,
             )
         )
 
@@ -368,6 +377,7 @@ def build_connector(
             Field(description="Solo si la persona lo dice; si no, se deduce de la hora."),
         ] = None,
         notes: Annotated[str | None, Field(max_length=2000)] = None,
+        planned: Planned = False,
     ) -> dict[str, Any]:
         """Apunta una comida con una parte de un plato guardado (raciones o gramos)."""
         return await _run(
@@ -380,6 +390,7 @@ def build_connector(
                 when=when,
                 meal_type=MealType(meal_type) if meal_type else None,
                 notes=notes,
+                planned=planned,
             )
         )
 
@@ -427,6 +438,7 @@ def build_connector(
                 ),
             ),
         ] = None,
+        planned: Planned = False,
     ) -> dict[str, Any]:
         """Cambia una comida ya guardada sin borrarla: misma id, solo cambia lo que pases.
 
@@ -450,6 +462,7 @@ def build_connector(
                     [_food_item(food) for food in add_items] if add_items is not None else None
                 ),
                 remove_item_names=remove_item_names,
+                planned=planned,
             )
         )
 
@@ -516,6 +529,7 @@ def build_connector(
             bool,
             Field(description="No duplica si ya está esa receta ese día a esa hora (±30 min)."),
         ] = True,
+        planned: Planned = False,
     ) -> dict[str, Any]:
         """Apunta una receta guardada a las mismas horas en varios días, en una sola llamada.
 
@@ -534,6 +548,7 @@ def build_connector(
                 end=to_day,
                 weekdays=weekdays,
                 skip_if_exists=skip_if_exists,
+                planned=planned,
             )
         )
 

@@ -3,7 +3,7 @@ import hashlib
 import json
 import secrets
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -52,12 +52,50 @@ def test_a_bare_clock_time_is_today() -> None:
     assert resolve_moment("09:15", MADRID, NOW) == datetime(2026, 11, 12, 9, 15, tzinfo=MADRID)
 
 
-def test_a_clock_time_still_to_come_was_yesterday() -> None:
+def test_a_clock_time_still_to_come_is_refused_not_moved_to_yesterday() -> None:
+    # 19/11 at 09:00 in Madrid: «13:00» used to land on the 18th without a word.
+    morning = datetime(2026, 11, 19, 8, 0, tzinfo=UTC)
+
+    with pytest.raises(ToolInputError, match="todavía no han llegado"):
+        resolve_moment("13:00", MADRID, morning)
+
+
+def test_a_planned_meal_keeps_its_time_today() -> None:
+    morning = datetime(2026, 11, 19, 8, 0, tzinfo=UTC)
+
+    moment = resolve_moment("13:00", MADRID, morning, planned=True)
+
+    assert moment == datetime(2026, 11, 19, 13, 0, tzinfo=MADRID)
+    with pytest.raises(ToolInputError, match="una semana"):
+        resolve_moment("2026-12-01T13:00", MADRID, morning, planned=True)
+
+
+def test_last_nights_dinner_needs_its_date() -> None:
     half_past_midnight = datetime(2026, 11, 12, 23, 30, tzinfo=UTC)  # 00:30 on the 13th
 
-    moment = resolve_moment("22:00", MADRID, half_past_midnight)
-
+    with pytest.raises(ToolInputError):
+        resolve_moment("22:00", MADRID, half_past_midnight)
+    moment = resolve_moment("2026-11-12T22:00", MADRID, half_past_midnight)
     assert moment == datetime(2026, 11, 12, 22, 0, tzinfo=MADRID)
+
+
+def test_today_and_yesterday_are_madrid_days_not_utc_ones() -> None:
+    # 00:30 in Madrid on the 13th is still the 12th in UTC.
+    half_past_midnight = datetime(2026, 11, 12, 23, 30, tzinfo=UTC)
+
+    assert resolve_day("hoy", MADRID, half_past_midnight).isoformat() == "2026-11-13"
+    assert resolve_day("ayer", MADRID, half_past_midnight).isoformat() == "2026-11-12"
+    assert resolve_moment("00:10", MADRID, half_past_midnight).date().isoformat() == "2026-11-13"
+
+
+def test_a_clock_time_on_the_day_the_clocks_go_back_uses_that_days_offset() -> None:
+    # 25/10/2026: Madrid goes from UTC+2 to UTC+1 at 03:00.
+    evening = datetime(2026, 10, 25, 20, 0, tzinfo=UTC)  # 21:00 in Madrid
+
+    moment = resolve_moment("09:00", MADRID, evening)
+
+    assert moment.utcoffset() == timedelta(hours=1)
+    assert moment.astimezone(UTC) == datetime(2026, 10, 25, 8, 0, tzinfo=UTC)
 
 
 def test_no_time_means_now_on_the_local_clock() -> None:
@@ -967,3 +1005,47 @@ async def test_an_impossible_weight_is_refused(
 
     with pytest.raises(ToolInputError, match="peso"):
         await tools.log_weight(user_id, Decimal("1072"))
+
+
+# ------------------------------------------------------------ times in tools
+async def test_a_meal_at_an_hour_still_to_come_is_refused_unless_planned(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user_id = await add_user(session_factory, "a@example.com")
+
+    with pytest.raises(ToolInputError, match="planned=true"):
+        await tools.log_meal(user_id, [food()], when="21:00")
+    planned = await tools.log_meal(user_id, [food()], when="21:00", planned=True)
+
+    assert planned["day"]["date"] == "2026-11-12"
+    assert planned["saved"]["type"] == "cena"
+    assert (await tools.read_day(user_id, "ayer"))["meals"] == []
+
+
+async def test_other_tools_refuse_an_hour_still_to_come(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user_id = await add_user(session_factory, "a@example.com")
+    await tools.save_recipe(user_id, "Café con nata", Decimal("1"), CREAM_COFFEE)
+
+    with pytest.raises(ToolInputError, match="todavía no han llegado"):
+        await tools.log_recipe(user_id, "Café con nata", servings=Decimal("1"), when="20:00")
+    with pytest.raises(ToolInputError, match="todavía no han llegado"):
+        await tools.log_exercise(user_id, "Correr", 30, ExerciseIntensity.HIGH, when="19:00")
+    with pytest.raises(ToolInputError, match="todavía no han llegado"):
+        await tools.log_weight(user_id, Decimal("107"), when="20:00")
+    with pytest.raises(ToolInputError, match="todavía no han llegado"):
+        await tools.log_sleep(user_id, "23:00", "20:00")
+
+    day = await tools.read_day(user_id, "ayer")
+    assert day["meals"] == [] and day["exercises"] == [] and day["weight_kg"] is None
+
+
+async def test_a_coffee_at_four_is_a_snack(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    user_id = await add_user(session_factory, "a@example.com")
+
+    saved = await tools.log_meal(user_id, [food(**COFFEE)], when="2026-11-11T16:00")
+
+    assert saved["saved"]["type"] == "tentempié"
