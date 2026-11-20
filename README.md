@@ -57,6 +57,20 @@ La Fase 17 lleva el diario a Claude:
   por el camino, repetir la llamada no crea otra comida.
 - Hábitos en lote: `log_recipe_batch` apunta una receta guardada a las mismas
   horas en varios días (hasta 62 comidas), sin duplicar las que ya estén.
+- Lo que dan el reloj y las básculas va en campos propios y no en notas:
+  - Sueño: tiempo dormido, fases, despertares, FC, regularidad y la valoración
+    del reloj. `get_day` da las horas en la cama y las dormidas.
+  - Ejercicio: FC, zonas, efecto, carga, recuperación y lo que grabó el reloj,
+    aparte de lo que de verdad duró la clase (`adjusted`). `update_exercise`
+    corrige uno sin borrarlo. `get_range` suma la carga y los minutos en zonas
+    altas por semana.
+  - Peso: grasa, músculo, agua, grasa visceral y basal de la báscula de
+    bioimpedancia.
+- Cada alimento dice de dónde salen sus cifras (`label`, `weighed`, `estimated`
+  o `recipe`) y el día da el % de kcal de cada origen. Lo leído de una etiqueta
+  se guarda como producto por 100 g y `find_product` lo encuentra.
+- Incidencias del día (`log_event`: calambre, despertar nocturno, dolor…) y
+  agua (`log_water`), con su total y su recuento en `get_range`.
 - Acceso con OAuth propio: claude.ai se registra solo, la persona aprueba en
   «Conectar con Claude» con su sesión de siempre, y solo se guardan hashes.
 
