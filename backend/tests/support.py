@@ -22,6 +22,7 @@ def build_settings(**overrides: Any) -> Settings:
         "google_client_secret": "",
         "google_redirect_uri": None,
         "public_url": "",
+        "ai_keys_secret": "",
         **overrides,
     }
     return Settings(_env_file=None, **values)

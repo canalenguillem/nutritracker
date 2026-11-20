@@ -1,3 +1,4 @@
+from app.models.ai_settings import UserAiSettings
 from app.models.base import Base
 from app.models.enums import (
     AuthProvider,
@@ -23,6 +24,7 @@ from app.models.week import WeeklySummary
 from app.models.weight import WeightEntry
 
 __all__ = [
+    "UserAiSettings",
     "WaterEntry",
     "AuthIdentity",
     "AuthProvider",

@@ -1,5 +1,6 @@
 from fastapi import APIRouter
 
+from app.api.v1.ai_settings import router as ai_settings_router
 from app.api.v1.auth import router as auth_router
 from app.api.v1.connector import router as connector_router
 from app.api.v1.exercises import router as exercises_router
@@ -14,6 +15,7 @@ router = APIRouter()
 router.include_router(health_router)
 router.include_router(auth_router)
 router.include_router(profile_router)
+router.include_router(ai_settings_router)
 router.include_router(meals_router)
 router.include_router(exercises_router)
 router.include_router(weights_router)

@@ -47,6 +47,7 @@ from app.repositories.sleep import SQLAlchemySleepRepository
 from app.repositories.user_profiles import SQLAlchemyUserProfileRepository
 from app.repositories.weights import SQLAlchemyWeightRepository
 from app.schemas.meals import DailySummaryResponse
+from app.services.ai_settings import AiSettingsService
 from app.services.daily_activity import DailyActivityService, DayActivity
 from app.services.daily_logs import local_log_date, naive_utc
 from app.services.day_status import DayStatus, DayStatusService
@@ -62,7 +63,7 @@ from app.services.exercises import details_of as exercise_details_of
 from app.services.meal_slots import meal_type_at
 from app.services.meals import MealChanges, MealNotFoundError, MealService, NewMeal, NewMealItem
 from app.services.met_cache import RedisMetCache
-from app.services.met_lookup import OpenAIMetLookup
+from app.services.met_lookup import AiMetLookup
 from app.services.nutrition_check import kcal_from_macros, macros_disagree
 from app.services.products import ProductService
 from app.services.profiles import ProfileService
@@ -1141,11 +1142,7 @@ class NutritionTools:
                 exercises=SQLAlchemyExerciseRepository(session),
                 daily_logs=daily_logs,
                 profiles=profiles,
-                met_lookup=(
-                    OpenAIMetLookup(self._settings)
-                    if self._settings.food_analysis_enabled
-                    else None
-                ),
+                met_lookup=AiMetLookup(AiSettingsService(session, self._settings).provider_for),
                 met_cache=RedisMetCache(self._redis) if self._redis is not None else None,
             ),
             activity=DailyActivityService(daily_logs),

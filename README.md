@@ -73,6 +73,14 @@ La Fase 17 lleva el diario a Claude:
   agua (`log_water`), con su total y su recuento en `get_range`.
 - Acceso con OAuth propio: claude.ai se registra solo, la persona aprueba en
   «Conectar con Claude» con su sesión de siempre, y solo se guardan hashes.
+- IA a elegir: en el perfil, cada persona guarda su clave de OpenAI, Anthropic
+  (Claude) o xAI (Grok) y elige cuál usar por defecto, con el modelo que
+  quiera. La usan el estimador de comidas, el resumen semanal y la búsqueda de
+  METs. Cada clave se comprueba con el proveedor antes de guardarla, se cifra
+  (`AI_KEYS_SECRET`, o una derivada de `JWT_SECRET_KEY`) y no se vuelve a
+  mostrar. Sin clave propia se usa la de OpenAI del servidor, si la hay.
+- Cuando la IA falla se dice por qué: clave rechazada, sin saldo, límite de
+  peticiones, modelo desconocido o proveedor caído.
 
 Para conectarlo: `PUBLIC_URL` en `.env` con la dirección HTTPS pública y, en
 claude.ai, *Settings → Connectors → Add custom connector* con

@@ -4,10 +4,9 @@ from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Protocol
 
-from openai import AsyncOpenAI, OpenAIError
 from pydantic import BaseModel, Field, ValidationError
 
-from app.core.config import Settings
+from app.ai.provider import AiProvider, AiProviderError
 from app.services.nutrition_check import KCAL_PER_ALCOHOL_G
 from app.services.week_metrics import WeekMetrics
 
@@ -131,7 +130,11 @@ class WeekReviewDisabledError(Exception):
 
 
 class WeekReviewError(Exception):
-    pass
+    """The provider failed; kind says why, in the terms of app.ai.provider.FailureKind."""
+
+    def __init__(self, kind: str = "invalid") -> None:
+        super().__init__(kind)
+        self.kind = kind
 
 
 def describe_week(metrics: WeekMetrics, label: str) -> dict[str, Any]:
@@ -182,13 +185,11 @@ def _one_place(value: Decimal | None) -> str | None:
     return None if value is None else str(value.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
 
 
-class OpenAIWeekReviewer:
-    def __init__(self, settings: Settings) -> None:
-        self._model = settings.openai_model
-        self._client = AsyncOpenAI(
-            api_key=settings.openai_api_key.get_secret_value(),
-            timeout=settings.openai_timeout_seconds,
-        )
+class AiWeekReviewer:
+    """Writes the week up with whichever provider the person uses."""
+
+    def __init__(self, provider: AiProvider) -> None:
+        self._provider = provider
 
     async def review(
         self, metrics: WeekMetrics, previous: WeekMetrics | None, language: str
@@ -198,40 +199,21 @@ class OpenAIWeekReviewer:
             payload["previous_week"] = describe_week(previous, "the week before")
 
         try:
-            completion = await self._client.chat.completions.create(
-                model=self._model,
-                messages=[
-                    {"role": "system", "content": SYSTEM_PROMPT},
-                    {
-                        "role": "user",
-                        "content": (
-                            f"Language: {language}\n{json.dumps(payload, ensure_ascii=False)}"
-                        ),
-                    },
-                ],
-                response_format={
-                    "type": "json_schema",
-                    "json_schema": {
-                        "name": "week_review",
-                        "schema": RESPONSE_SCHEMA,
-                        "strict": True,
-                    },
-                },
+            content = await self._provider.complete_json(
+                system=SYSTEM_PROMPT,
+                text=f"Language: {language}\n{json.dumps(payload, ensure_ascii=False)}",
+                schema_name="week_review",
+                schema=RESPONSE_SCHEMA,
             )
-            content = completion.choices[0].message.content
-        except (OpenAIError, IndexError) as error:
-            logger.warning(
-                "week_review_failed",
-                extra={"error_type": type(error).__name__, "model": self._model},
-            )
-            raise WeekReviewError from error
+        except AiProviderError as error:
+            raise WeekReviewError(error.kind) from error
 
         return to_review(content)
 
 
 def to_review(content: str | None) -> WeekReview:
     if not content:
-        raise WeekReviewError("The provider returned an empty body.")
+        raise WeekReviewError("invalid")
 
     try:
         parsed = _Review.model_validate(json.loads(content))
@@ -241,7 +223,7 @@ def to_review(content: str | None) -> WeekReview:
 
     observations = [line.strip() for line in parsed.observations if line.strip()]
     if not parsed.headline.strip() or not observations:
-        raise WeekReviewError("The review says nothing.")
+        raise WeekReviewError("invalid")
 
     return WeekReview(
         headline=parsed.headline.strip(),

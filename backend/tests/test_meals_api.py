@@ -333,7 +333,7 @@ async def test_describing_a_meal_needs_a_configured_provider(client: AsyncClient
     )
 
     assert response.status_code == 503
-    assert response.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+    assert response.json()["error"]["code"] == "AI_NOT_CONFIGURED"
 
 
 async def test_a_failing_provider_is_reported_as_an_analysis_error(

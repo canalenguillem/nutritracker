@@ -37,6 +37,11 @@ class Settings(BaseSettings):
     openai_model: str = ""
     openai_prompt_version: str = "v3"
     openai_timeout_seconds: float = Field(default=30.0, gt=0, le=120)
+    #: Keys people save in the app are encrypted with this. Empty means a key
+    #: derived from jwt_secret_key, so changing that also loses the saved keys.
+    ai_keys_secret: SecretStr = SecretStr("")
+    #: For the providers people choose; a photo with thinking can take a while.
+    ai_timeout_seconds: float = Field(default=90.0, gt=0, le=600)
     max_upload_mb: int = Field(default=10, ge=1, le=50)
 
     mariadb_host: str = "localhost"

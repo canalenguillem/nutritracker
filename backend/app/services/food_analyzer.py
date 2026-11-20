@@ -1,14 +1,11 @@
-import base64
 import json
 import logging
 from decimal import Decimal, InvalidOperation
-from typing import Any, cast
+from typing import Any
 
-from openai import AsyncOpenAI, OpenAIError
-from openai.types.chat import ChatCompletionMessageParam
 from pydantic import BaseModel, Field, ValidationError
 
-from app.core.config import Settings
+from app.ai.provider import AiImage, AiProvider, AiProviderError
 from app.services.food_analysis import (
     ClarificationQuestion,
     EstimatedItem,
@@ -185,55 +182,31 @@ class _Analysis(BaseModel):
     warning: str = ""
 
 
-class OpenAIFoodAnalyzer:
-    def __init__(self, settings: Settings) -> None:
-        self._model = settings.openai_model
-        self._prompt_version = settings.openai_prompt_version
-        self._client = AsyncOpenAI(
-            api_key=settings.openai_api_key.get_secret_value(),
-            timeout=settings.openai_timeout_seconds,
-        )
+class AiFoodAnalyzer:
+    """Estimates a meal with whichever provider the person uses."""
+
+    def __init__(self, provider: AiProvider, prompt_version: str) -> None:
+        self._provider = provider
+        self._prompt_version = prompt_version
 
     async def describe(
         self, description: str, language: str, photo: MealPhoto | None = None
     ) -> FoodEstimate:
         try:
-            completion = await self._client.chat.completions.create(
-                model=self._model,
-                messages=_messages(description, language, photo),
-                response_format={
-                    "type": "json_schema",
-                    "json_schema": {
-                        "name": "food_estimate",
-                        "schema": RESPONSE_SCHEMA,
-                        "strict": True,
-                    },
-                },
+            content = await self._provider.complete_json(
+                system=SYSTEM_PROMPT,
+                text=_user_text(description, language, photo),
+                schema_name="food_estimate",
+                schema=RESPONSE_SCHEMA,
+                image=AiImage(photo.content, photo.media_type) if photo is not None else None,
             )
-            content = completion.choices[0].message.content
-        except (OpenAIError, IndexError) as error:
-            logger.warning(
-                "food_analysis_request_failed",
-                extra={"error_type": type(error).__name__, "model": self._model},
-            )
-            raise FoodAnalysisError from error
+        except AiProviderError as error:
+            raise FoodAnalysisError(error.kind) from error
 
         return _to_estimate(content, self._prompt_version)
 
 
-def _messages(
-    description: str, language: str, photo: MealPhoto | None
-) -> list[ChatCompletionMessageParam]:
-    return [
-        {"role": "system", "content": SYSTEM_PROMPT},
-        cast(
-            ChatCompletionMessageParam,
-            {"role": "user", "content": _user_content(description, language, photo)},
-        ),
-    ]
-
-
-def _user_content(description: str, language: str, photo: MealPhoto | None) -> list[dict[str, Any]]:
+def _user_text(description: str, language: str, photo: MealPhoto | None) -> str:
     said = (
         f"The person ate or drank: {description}"
         if description
@@ -241,19 +214,8 @@ def _user_content(description: str, language: str, photo: MealPhoto | None) -> l
     )
     text = f"Language: {language}\n{said}"
     if photo is None:
-        return [{"type": "text", "text": text}]
-
-    encoded = base64.b64encode(photo.content).decode("ascii")
-    return [
-        {
-            "type": "text",
-            "text": f"{text}\nThe picture shows the food as served, or its nutrition label.",
-        },
-        {
-            "type": "image_url",
-            "image_url": {"url": f"data:{photo.media_type};base64,{encoded}", "detail": "high"},
-        },
-    ]
+        return text
+    return f"{text}\nThe picture shows the food as served, or its nutrition label."
 
 
 def _to_estimate(content: str | None, prompt_version: str) -> FoodEstimate:

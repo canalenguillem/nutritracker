@@ -17,6 +17,7 @@ import type {
   MealItemResponse,
   MealResponse,
 } from "../types/meal";
+import { AI_REQUEST_TIMEOUT_MS } from "./aiSettingsApi";
 import { httpClient } from "./httpClient";
 
 const pad = (value: number): string => String(Math.floor(Math.abs(value))).padStart(2, "0");
@@ -191,7 +192,9 @@ export const describeMeal = async ({
     form.append("photo", photo);
   }
 
-  const response = await httpClient.post<unknown>("/meals/describe", form);
+  const response = await httpClient.post<unknown>("/meals/describe", form, {
+    timeout: AI_REQUEST_TIMEOUT_MS,
+  });
   const estimate = foodEstimateResponseSchema.parse(response.data);
 
   return {

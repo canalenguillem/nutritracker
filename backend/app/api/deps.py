@@ -4,6 +4,7 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai.provider import AiProvider, label_of
 from app.core.config import Settings, get_settings
 from app.db.session import get_db_session
 from app.models.enums import UserStatus
@@ -19,21 +20,22 @@ from app.repositories.users import SQLAlchemyUserRepository
 from app.repositories.weekly_summaries import SQLAlchemyWeeklySummaryRepository
 from app.repositories.weights import SQLAlchemyWeightRepository
 from app.security.tokens import TokenValidationError, decode_access_token
+from app.services.ai_settings import AiSettingsService
 from app.services.auth import AuthService, RequestContext
 from app.services.daily_activity import DailyActivityService
 from app.services.exercises import ExerciseService
 from app.services.food_analysis import FoodAnalysisService
+from app.services.food_analyzer import AiFoodAnalyzer
 from app.services.food_estimate_cache import RedisFoodEstimateCache
 from app.services.google_oauth import GoogleOAuthService
 from app.services.meals import MealService
 from app.services.met_cache import RedisMetCache
-from app.services.met_lookup import OpenAIMetLookup
+from app.services.met_lookup import AiMetLookup
 from app.services.oauth_state import RedisOAuthStateStore
-from app.services.openai_food_analyzer import OpenAIFoodAnalyzer
 from app.services.profiles import ProfileService
 from app.services.sleep import SleepService
 from app.services.users import UserNotFoundError, UserService
-from app.services.week_review import OpenAIWeekReviewer
+from app.services.week_review import AiWeekReviewer
 from app.services.weeks import WeekService
 from app.services.weights import WeightService
 
@@ -91,7 +93,7 @@ def get_exercise_service(
         daily_logs=SQLAlchemyDailyLogRepository(session),
         profiles=SQLAlchemyUserProfileRepository(session),
         # Only consulted for an activity the published table does not cover.
-        met_lookup=OpenAIMetLookup(settings) if settings.food_analysis_enabled else None,
+        met_lookup=AiMetLookup(AiSettingsService(session, settings).provider_for),
         met_cache=RedisMetCache(request.app.state.redis_client),
     )
 
@@ -130,29 +132,6 @@ def get_weight_service(session: SessionDependency) -> WeightService:
 
 
 WeightServiceDependency = Annotated[WeightService, Depends(get_weight_service)]
-
-
-def get_week_service(session: SessionDependency, settings: SettingsDependency) -> WeekService:
-    reviewer = OpenAIWeekReviewer(settings) if settings.food_analysis_enabled else None
-    return WeekService(SQLAlchemyWeeklySummaryRepository(session), reviewer)
-
-
-WeekServiceDependency = Annotated[WeekService, Depends(get_week_service)]
-
-
-def get_food_analysis_service(
-    request: Request, settings: SettingsDependency
-) -> FoodAnalysisService:
-    cache = RedisFoodEstimateCache(
-        request.app.state.redis_client,
-        model=settings.openai_model,
-        prompt_version=settings.openai_prompt_version,
-    )
-    analyzer = OpenAIFoodAnalyzer(settings) if settings.food_analysis_enabled else None
-    return FoodAnalysisService(analyzer, cache)
-
-
-FoodAnalysisServiceDependency = Annotated[FoodAnalysisService, Depends(get_food_analysis_service)]
 
 
 def get_google_oauth_service(request: Request, settings: SettingsDependency) -> GoogleOAuthService:
@@ -203,3 +182,48 @@ async def get_current_user(
 
 
 CurrentUserDependency = Annotated[User, Depends(get_current_user)]
+
+
+# ------------------------------------------------------------------ AI
+def get_ai_settings_service(
+    session: SessionDependency, settings: SettingsDependency
+) -> AiSettingsService:
+    return AiSettingsService(session, settings)
+
+
+AiSettingsServiceDependency = Annotated[AiSettingsService, Depends(get_ai_settings_service)]
+
+
+async def get_ai_provider(
+    user: CurrentUserDependency, ai: AiSettingsServiceDependency
+) -> AiProvider | None:
+    """The provider this person chose, or the server's, or nothing."""
+    return await ai.provider_for(user.id)
+
+
+AiProviderDependency = Annotated[AiProvider | None, Depends(get_ai_provider)]
+
+
+def get_week_service(session: SessionDependency, provider: AiProviderDependency) -> WeekService:
+    reviewer = AiWeekReviewer(provider) if provider is not None else None
+    return WeekService(SQLAlchemyWeeklySummaryRepository(session), reviewer)
+
+
+WeekServiceDependency = Annotated[WeekService, Depends(get_week_service)]
+
+
+def get_food_analysis_service(
+    request: Request, settings: SettingsDependency, provider: AiProviderDependency
+) -> FoodAnalysisService:
+    if provider is None:
+        return FoodAnalysisService(None, None)
+    cache = RedisFoodEstimateCache(
+        request.app.state.redis_client,
+        # Another provider or model may estimate differently, so they cache apart.
+        model=label_of(provider),
+        prompt_version=settings.openai_prompt_version,
+    )
+    return FoodAnalysisService(AiFoodAnalyzer(provider, settings.openai_prompt_version), cache)
+
+
+FoodAnalysisServiceDependency = Annotated[FoodAnalysisService, Depends(get_food_analysis_service)]

@@ -14,11 +14,19 @@ class FoodAnalysisDisabledError(Exception):
 
 
 class FoodAnalysisError(Exception):
-    pass
+    """The provider failed; kind says why, in the terms of app.ai.provider.FailureKind."""
+
+    def __init__(self, kind: str = "invalid") -> None:
+        super().__init__(kind)
+        self.kind = kind
 
 
 class InvalidAnalysisResponseError(FoodAnalysisError):
-    pass
+    """It answered, but not with an estimate that can be used."""
+
+    def __init__(self, detail: str = "") -> None:
+        super().__init__("invalid")
+        self.detail = detail
 
 
 @dataclass(frozen=True)

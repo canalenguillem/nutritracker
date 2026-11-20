@@ -9,7 +9,9 @@ description = "NutriTrack AI API"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "alembic>=1.16,<2.0",
+    "anthropic>=2.11,<3.0",
     "authlib>=1.6,<2.0",
+    "cryptography>=44.0",  # encrypts the API keys people save
     "asyncmy>=0.2.10,<0.3",
     "email-validator>=2.2,<3.0",
     "fastapi>=0.116,<1.0",

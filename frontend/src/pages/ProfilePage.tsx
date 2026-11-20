@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
 
+import { AiSettingsPanel } from "../components/AiSettingsPanel";
 import { FormField } from "../components/FormField";
 import { PageLoader } from "../components/PageLoader";
 import { getMealErrorMessage } from "../features/meals/mealErrors";
@@ -213,6 +214,8 @@ export const ProfilePage = () => {
             </Link>
           </div>
         </form>
+
+        <AiSettingsPanel />
       </div>
     </section>
   );

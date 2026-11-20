@@ -14,7 +14,7 @@ from app.services.food_analysis import (
     MealPhoto,
     normalize_description,
 )
-from app.services.openai_food_analyzer import _to_estimate
+from app.services.food_analyzer import _to_estimate
 from fakes import FakeFoodAnalyzer, FakeFoodEstimateCache
 
 USER_ID = uuid4()

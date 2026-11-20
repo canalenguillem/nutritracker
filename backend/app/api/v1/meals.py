@@ -4,6 +4,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile, status
 
+from app.api.ai_errors import ai_failure, ai_not_configured
 from app.api.day_summary import summarise_day
 from app.api.deps import (
     CurrentUserDependency,
@@ -171,14 +172,12 @@ async def describe_meal(
     try:
         estimate = await analysis.describe(user.id, description, user.locale, meal_photo)
     except FoodAnalysisDisabledError as error:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="The food estimator is not configured.",
-        ) from error
+        raise ai_not_configured() from error
     except FoodAnalysisError as error:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="The meal could not be estimated. Try describing it again.",
+        raise ai_failure(
+            error.kind,
+            "AI_ANALYSIS_FAILED",
+            "The meal could not be estimated. Try describing it again.",
         ) from error
 
     return _to_estimate_response(estimate)

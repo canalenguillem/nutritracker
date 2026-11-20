@@ -1,5 +1,6 @@
 import { weekResponseSchema } from "../schemas/weekSchema";
 import type { Week } from "../types/week";
+import { AI_REQUEST_TIMEOUT_MS } from "./aiSettingsApi";
 import { httpClient } from "./httpClient";
 
 type WeekResponse = ReturnType<typeof weekResponseSchema.parse>;
@@ -60,7 +61,10 @@ export const getWeek = async (week: string): Promise<Week> => {
 };
 
 export const reviewWeek = async (week: string): Promise<Week> => {
-  const response = await httpClient.post<unknown>("/weeks/review", null, { params: { week } });
+  const response = await httpClient.post<unknown>("/weeks/review", null, {
+    params: { week },
+    timeout: AI_REQUEST_TIMEOUT_MS,
+  });
 
   return toWeek(weekResponseSchema.parse(response.data));
 };

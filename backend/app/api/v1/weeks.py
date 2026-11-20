@@ -4,6 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query, status
 
+from app.api.ai_errors import ai_failure, ai_not_configured
 from app.api.deps import (
     CurrentUserDependency,
     DailyActivityServiceDependency,
@@ -113,16 +114,10 @@ async def review_week(
             detail="There is nothing recorded that week to look back at.",
         ) from error
     except WeekReviewDisabledError as error:
-        raise ApiError(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            code="SERVICE_UNAVAILABLE",
-            detail="Weekly summaries are not configured on this server.",
-        ) from error
+        raise ai_not_configured() from error
     except WeekReviewError as error:
-        raise ApiError(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            code="AI_ANALYSIS_FAILED",
-            detail="The week could not be summarised. Try again.",
+        raise ai_failure(
+            error.kind, "WEEK_REVIEW_FAILED", "The week could not be summarised. Try again."
         ) from error
 
     return _week_response(

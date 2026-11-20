@@ -1,13 +1,13 @@
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from decimal import Decimal, InvalidOperation
 from typing import Any, Protocol
 from uuid import UUID
 
-from openai import AsyncOpenAI, OpenAIError
 from pydantic import BaseModel, Field, ValidationError
 
-from app.core.config import Settings
+from app.ai.provider import AiProvider, AiProviderError
 
 logger = logging.getLogger(__name__)
 
@@ -58,37 +58,25 @@ class MetCache(Protocol):
     async def set(self, user_id: UUID, activity_name: str, met: Decimal) -> None: ...
 
 
-class OpenAIMetLookup:
-    def __init__(self, settings: Settings) -> None:
-        self._model = settings.openai_model
-        self._client = AsyncOpenAI(
-            api_key=settings.openai_api_key.get_secret_value(),
-            timeout=settings.openai_timeout_seconds,
-        )
+class AiMetLookup:
+    """Asks the person's provider, found only when an activity needs it."""
+
+    def __init__(self, provider_for: Callable[[UUID], Awaitable[AiProvider | None]]) -> None:
+        self._provider_for = provider_for
 
     async def met_for(self, user_id: UUID, activity_name: str) -> Decimal | None:
+        provider = await self._provider_for(user_id)
+        if provider is None:
+            return None
         try:
-            completion = await self._client.chat.completions.create(
-                model=self._model,
-                messages=[
-                    {"role": "system", "content": SYSTEM_PROMPT},
-                    {"role": "user", "content": f"Activity: {activity_name}"},
-                ],
-                response_format={
-                    "type": "json_schema",
-                    "json_schema": {
-                        "name": "met_value",
-                        "schema": RESPONSE_SCHEMA,
-                        "strict": True,
-                    },
-                },
+            content = await provider.complete_json(
+                system=SYSTEM_PROMPT,
+                text=f"Activity: {activity_name}",
+                schema_name="met_value",
+                schema=RESPONSE_SCHEMA,
             )
-            content = completion.choices[0].message.content
-        except (OpenAIError, IndexError) as error:
-            logger.warning(
-                "met_lookup_failed",
-                extra={"error_type": type(error).__name__, "model": self._model},
-            )
+        except AiProviderError:
+            # The table's generic value is used instead; the provider logged why.
             return None
 
         return _to_met(content)
