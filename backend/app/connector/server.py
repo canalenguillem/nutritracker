@@ -23,7 +23,14 @@ from starlette.applications import Starlette
 from app.connector.oauth import NutriTrackOAuthProvider
 from app.connector.tools import FoodItem, NutritionTools, ToolInputError
 from app.core.config import Settings
-from app.models.enums import CaloriesKind, ExerciseIntensity, FoodSource, MealType, SleepQuality
+from app.models.enums import (
+    CaloriesKind,
+    EventType,
+    ExerciseIntensity,
+    FoodSource,
+    MealType,
+    SleepQuality,
+)
 from app.services.exercises import ExerciseDetails
 from app.services.sleep import SleepDetails
 
@@ -78,6 +85,10 @@ PESO (foto de la báscula o «peso 107,2»):
 - `log_weight` con los kilos. Uno por día: otro el mismo día sustituye al anterior. Si no dicen
   la hora, no la pongas. Comenta la tendencia (trend_kg, change_7_days_kg), no la cifra suelta:
   el peso de un día sube y baja con el agua.
+
+INCIDENCIAS (un calambre, despertarse de noche, un dolor, un síntoma):
+- `log_event` con type, la hora si la dice (o el día) y lo que cuente en notes. Si se despertó
+  por algo, la incidencia va en log_event, no en las notas del sueño.
 
 RECETAS (platos que se repiten: «guarda mi pollo al curry»):
 - `save_recipe` con los ingredientes EN CRUDO, sus kcal y macros, y cuántas raciones salen.
@@ -486,6 +497,45 @@ def build_connector(
                 ),
             )
         )
+
+    @server.tool(annotations=ToolAnnotations(destructiveHint=False))
+    async def log_event(
+        type: Literal["calambre", "despertar_nocturno", "dolor", "sintoma", "otro"],
+        when: Annotated[
+            str | None,
+            Field(description="«HH:MM» (hoy, o del día que pases en day) o «AAAA-MM-DDTHH:MM»."),
+        ] = None,
+        notes: Annotated[str | None, Field(max_length=2000)] = None,
+        severity: Annotated[int | None, Field(description="De 1 (leve) a 5 (fuerte).")] = None,
+        body_part: Annotated[
+            str | None, Field(max_length=80, description="«gemelo izquierdo»…")
+        ] = None,
+        day: Annotated[
+            str | None, Field(description="«AAAA-MM-DD», «hoy» o «ayer», si no hay hora.")
+        ] = None,
+    ) -> dict[str, Any]:
+        """Apunta una incidencia del día: calambre, despertar nocturno, dolor, síntoma u otro.
+
+        get_day las lista y get_range las cuenta por tipo.
+        Ejemplo: log_event(type="calambre", when="2026-11-17T04:36", body_part="gemelo",
+        notes="me despertó y no volví a dormirme").
+        """
+        return await _run(
+            tools.log_event(
+                _user_id(),
+                EventType(type),
+                when=when,
+                notes=notes,
+                severity=severity,
+                body_part=body_part,
+                day=day,
+            )
+        )
+
+    @server.tool(annotations=ToolAnnotations(destructiveHint=True))
+    async def delete_event(event_id: str) -> dict[str, Any]:
+        """Borra una incidencia (el id sale de get_day)."""
+        return await _run(tools.delete_event(_user_id(), event_id))
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
     async def find_product(

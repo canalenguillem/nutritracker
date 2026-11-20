@@ -73,6 +73,16 @@ class FoodSource(StrEnum):
     RECIPE = "recipe"
 
 
+class EventType(StrEnum):
+    """Something that happened to the body and is worth keeping next to the day."""
+
+    CALAMBRE = "calambre"
+    DESPERTAR_NOCTURNO = "despertar_nocturno"
+    DOLOR = "dolor"
+    SINTOMA = "sintoma"
+    OTRO = "otro"
+
+
 class SleepQuality(StrEnum):
     POOR = "poor"
     FAIR = "fair"

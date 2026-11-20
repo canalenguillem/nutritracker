@@ -7,7 +7,7 @@ Keeping it free of MCP types lets it be tested like any other service.
 
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
@@ -22,6 +22,7 @@ from app.core.config import Settings
 from app.models.base import utc_now
 from app.models.enums import (
     CaloriesKind,
+    EventType,
     ExerciseIntensity,
     ExerciseSource,
     FoodSource,
@@ -30,6 +31,7 @@ from app.models.enums import (
     SleepQuality,
     UserStatus,
 )
+from app.models.event import DayEvent
 from app.models.exercise import Exercise
 from app.models.meal import Meal, MealItem
 from app.models.recipe import Recipe
@@ -46,6 +48,7 @@ from app.schemas.meals import DailySummaryResponse
 from app.services.daily_activity import DailyActivityService, DayActivity
 from app.services.daily_logs import local_log_date, naive_utc
 from app.services.day_status import DayStatus, DayStatusService
+from app.services.events import EventNotFoundError, EventService
 from app.services.exercises import (
     ExerciseChanges,
     ExerciseDetails,
@@ -139,6 +142,7 @@ class _Services:
     status: DayStatusService
     weights: WeightService
     products: ProductService
+    events: EventService
 
 
 @dataclass(frozen=True)
@@ -152,6 +156,7 @@ class _DayParts:
     over: bool
     #: The scale that morning, if the person weighed in.
     weight_kg: Decimal | None = None
+    events: list[DayEvent] = field(default_factory=list)
 
 
 def _zone(user: User) -> ZoneInfo:
@@ -555,6 +560,55 @@ class NutritionTools:
             "replaced_previous": previous is not None,
             "day": day,
         }
+
+    async def log_event(
+        self,
+        user_id: UUID,
+        event_type: EventType,
+        when: str | None = None,
+        notes: str | None = None,
+        severity: int | None = None,
+        body_part: str | None = None,
+        day: str | None = None,
+    ) -> dict[str, Any]:
+        """Keep an incident on the day it happened.
+
+        With a time, the day comes from it; with only a day, the time is left
+        empty rather than made up.
+        """
+        check_range(severity, 1, 5, "severity")
+
+        async with self._session() as session:
+            user = await self._user(session, user_id)
+            zone = _zone(user)
+            now = self._now()
+            if day is not None and day.strip():
+                log_date = resolve_day(day, zone, now)
+                moment = self._moment_on(when, zone, log_date) if when and when.strip() else None
+            elif when is not None and when.strip():
+                moment = resolve_moment(when, zone, now)
+                log_date = moment.date()
+            else:
+                moment, log_date = None, resolve_day(None, zone, now)
+
+            event = await self._services(session).events.record(
+                user.id, log_date, event_type, moment, severity, body_part, notes
+            )
+            return {
+                "saved": _event_view(event, zone),
+                "day": await self._day(session, user, log_date),
+            }
+
+    async def delete_event(self, user_id: UUID, event_id: str) -> dict[str, Any]:
+        async with self._session() as session:
+            user = await self._user(session, user_id)
+            try:
+                event = await self._services(session).events.delete(user.id, _uuid(event_id))
+            except EventNotFoundError as error:
+                raise ToolInputError(
+                    f"No hay ninguna incidencia {event_id} (mira get_day)."
+                ) from error
+            return {"deleted": event_id, "day": await self._day(session, user, event.log_date)}
 
     async def find_product(self, user_id: UUID, query: str) -> dict[str, Any]:
         async with self._session() as session:
@@ -1064,6 +1118,7 @@ class NutritionTools:
             status=DayStatusService(daily_logs),
             weights=WeightService(SQLAlchemyWeightRepository(session), profiles),
             products=ProductService(SQLAlchemyProductRepository(session)),
+            events=EventService(session),
         )
 
     @staticmethod
@@ -1091,7 +1146,14 @@ class NutritionTools:
         status = await services.status.of(user, log_date, meals, today)
         weight = await self._weight_on(services.weights, user, log_date)
         return _DayParts(
-            summary, meals, exercises, night, status, over=log_date < today, weight_kg=weight
+            summary,
+            meals,
+            exercises,
+            night,
+            status,
+            over=log_date < today,
+            weight_kg=weight,
+            events=await services.events.on(user.id, log_date),
         )
 
     @staticmethod
@@ -1349,6 +1411,17 @@ def kcal_by_source(meals: list[Meal]) -> dict[str, float] | None:
     }
 
 
+def _event_view(event: DayEvent, zone: ZoneInfo) -> dict[str, Any]:
+    return {
+        "id": str(event.id),
+        "type": event.type.value,
+        "time": _clock(event.occurred_at, zone) if event.occurred_at is not None else None,
+        "severity": event.severity,
+        "body_part": event.body_part,
+        "notes": event.notes,
+    }
+
+
 def _exercise_view(exercise: Exercise, zone: ZoneInfo) -> dict[str, Any]:
     counted = exercise.confirmed_calories or exercise.estimated_calories
     return {
@@ -1462,6 +1535,7 @@ def _day_view(parts: _DayParts, zone: ZoneInfo) -> dict[str, Any]:
         "kcal_by_source": kcal_by_source(meals),
         "exercises": [_exercise_view(exercise, zone) for exercise in exercises],
         "night_before": _night_view(night, zone) if night is not None else None,
+        "events": [_event_view(event, zone) for event in parts.events],
         "weight_kg": _number(parts.weight_kg, "0.01"),
         "steps": summary.steps,
         "steps_in_training": summary.steps_in_training,
@@ -1559,11 +1633,20 @@ def _range_row(parts: _DayParts) -> dict[str, Any]:
         "awake_count": parts.night.entry.awake_count if parts.night else None,
         "meals_count": len(parts.meals),
         "kcal_by_source": kcal_by_source(parts.meals),
+        "events": [event.type.value for event in parts.events],
         "weight_kg": _number(parts.weight_kg, "0.01"),
         "complete": parts.status.complete,
         "complete_source": parts.status.source,
         "note": parts.status.note,
     }
+
+
+def _events_by_type(rows: list[dict[str, Any]]) -> dict[str, int]:
+    counted: dict[str, int] = {}
+    for row in rows:
+        for kind in row["events"]:
+            counted[kind] = counted.get(kind, 0) + 1
+    return counted
 
 
 def _by_week(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1638,6 +1721,7 @@ def _range_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "dormido si el reloj lo dio, si no el tiempo en la cama."
         ),
         "by_week": _by_week(rows),
+        "events_by_type": _events_by_type(rows),
         "counts": {
             "days": len(rows),
             "complete_days": len(complete_rows),

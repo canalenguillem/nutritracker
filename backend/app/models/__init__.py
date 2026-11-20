@@ -10,6 +10,7 @@ from app.models.enums import (
     UserRole,
     UserStatus,
 )
+from app.models.event import DayEvent
 from app.models.exercise import Exercise
 from app.models.meal import DailyLog, Meal, MealItem
 from app.models.oauth import OAuthClient, OAuthGrant
@@ -35,6 +36,7 @@ __all__ = [
     "MealType",
     "OAuthClient",
     "OAuthGrant",
+    "DayEvent",
     "Product",
     "Recipe",
     "RecipeIngredient",

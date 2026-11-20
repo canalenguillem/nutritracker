@@ -390,6 +390,8 @@ async def _connect_and_record(client: AsyncClient) -> None:
         "log_weight",
         "update_exercise",
         "find_product",
+        "log_event",
+        "delete_event",
     }
 
     called = await client.post(
@@ -1421,3 +1423,59 @@ async def test_a_swapped_food_keeps_its_source_on_update(
     result = await tools.update_meal(user_id, saved["id"], when="08:10")
 
     assert result["day"]["kcal_by_source"] == {"unknown": 74.3, "label": 25.7}
+
+
+# -------------------------------------------------------------------- events
+async def test_an_incident_lands_on_the_day_it_happened(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    from app.models.enums import EventType
+
+    user_id = await add_user(session_factory, "a@example.com")
+
+    cramp = await tools.log_event(
+        user_id,
+        EventType.CALAMBRE,
+        when="2026-11-10T04:36",
+        body_part="gemelo",
+        notes="me despertó y no volví a dormirme",
+        severity=4,
+    )
+    waking = await tools.log_event(
+        user_id,
+        EventType.DESPERTAR_NOCTURNO,
+        when="03:30",
+        day="2026-11-11",
+        notes="al baño; me costó volver a dormirme",
+    )
+    undated = await tools.log_event(user_id, EventType.DOLOR, day="ayer", body_part="rodilla")
+
+    assert cramp["day"]["date"] == "2026-11-10"
+    assert cramp["saved"]["time"] == "04:36"
+    assert cramp["saved"]["type"] == "calambre"
+    assert waking["day"]["date"] == "2026-11-11"
+    assert undated["saved"]["time"] is None
+    assert [e["type"] for e in undated["day"]["events"]] == ["despertar_nocturno", "dolor"]
+
+    week = await tools.read_range(user_id, week="esta")
+    assert week["events_by_type"] == {"calambre": 1, "despertar_nocturno": 1, "dolor": 1}
+
+    gone = await tools.delete_event(user_id, cramp["saved"]["id"])
+    assert gone["day"]["events"] == []
+
+
+async def test_an_incident_that_cannot_be_is_refused(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    from app.models.enums import EventType
+
+    user_id = await add_user(session_factory, "a@example.com")
+    other_id = await add_user(session_factory, "b@example.com")
+
+    with pytest.raises(ToolInputError, match="severity"):
+        await tools.log_event(user_id, EventType.DOLOR, severity=9)
+    with pytest.raises(ToolInputError, match="todavía no han llegado"):
+        await tools.log_event(user_id, EventType.CALAMBRE, when="23:00")
+    saved = await tools.log_event(user_id, EventType.OTRO, notes="mareo")
+    with pytest.raises(ToolInputError, match="ninguna incidencia"):
+        await tools.delete_event(other_id, saved["saved"]["id"])
