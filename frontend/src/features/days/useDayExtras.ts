@@ -5,6 +5,7 @@ import {
   getDayEvents,
   getDayWater,
   getWeighIns,
+  updateWeighIn,
 } from "../../api/dayExtrasApi";
 
 export const dayExtraKeys = {
@@ -31,3 +32,21 @@ export const useDayWater = (day: string) =>
 
 export const useWeighIns = () =>
   useQuery({ queryKey: dayExtraKeys.weighIns, queryFn: getWeighIns });
+
+export const useUpdateWeighIn = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      entryId,
+      changes,
+    }: {
+      readonly entryId: string;
+      readonly changes: Readonly<Record<string, string | number | null>>;
+    }) => updateWeighIn(entryId, changes),
+    onSuccess: async () => {
+      // The entries and the trend both live under "weights"; the profile keeps the last weight.
+      await queryClient.invalidateQueries({ queryKey: ["weights"] });
+      await queryClient.invalidateQueries({ queryKey: ["profile"] });
+    },
+  });
+};

@@ -1,21 +1,12 @@
-import { hasComposition, type WeighIn } from "../api/dayExtrasApi";
+import { Link } from "react-router-dom";
+
+import { hasComposition } from "../api/dayExtrasApi";
 import { formatOneDecimal, formatThousands } from "../features/days/formatting";
 import { useDayWater, useWeighIns } from "../features/days/useDayExtras";
 import { formatTime } from "../features/meals/mealLabels";
+import { CompositionFigures } from "./CompositionFigures";
 
-/** "33,4 % grasa · 67,5 kg músculo · 48,9 % agua · Visceral 15 · Basal 2.030 kcal". */
-export const compositionLine = (entry: WeighIn): string =>
-  [
-    entry.bodyFatPct !== null ? `${formatOneDecimal(entry.bodyFatPct)} % grasa` : null,
-    entry.muscleKg !== null ? `${formatOneDecimal(entry.muscleKg)} kg músculo` : null,
-    entry.waterPct !== null ? `${formatOneDecimal(entry.waterPct)} % agua` : null,
-    entry.visceralFat !== null ? `Grasa visceral ${formatOneDecimal(entry.visceralFat)}` : null,
-    entry.bmrKcal !== null ? `Basal ${formatThousands(entry.bmrKcal)} kcal` : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
-
-const localDay = (instant: string): string => {
+export const localDay = (instant: string): string => {
   const moment = new Date(instant);
   const pad = (value: number): string => String(value).padStart(2, "0");
   return `${moment.getFullYear()}-${pad(moment.getMonth() + 1)}-${pad(moment.getDate())}`;
@@ -55,8 +46,14 @@ export const ScaleCard = ({ day }: DayProps) => {
     <div className="sleep">
       <p className="sleep__label">Báscula</p>
       <p className="sleep__value">{formatOneDecimal(entry.weightKg)} kg</p>
-      <p className="sleep__detail">{compositionLine(entry)}</p>
+      <CompositionFigures entry={entry} />
       {entry.source ? <p className="sleep__notes">{entry.source}</p> : null}
+      {entry.notes ? <p className="sleep__notes">{entry.notes}</p> : null}
+      <div className="sleep__actions">
+        <Link className="meal-card__edit" to={`/weights/${entry.id}/edit`}>
+          Editar
+        </Link>
+      </div>
     </div>
   );
 };

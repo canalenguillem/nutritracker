@@ -330,3 +330,59 @@ async def sign_up_other(client: AsyncClient) -> tuple[UUID, dict[str, str]]:
     )
     headers = {"Authorization": f"Bearer {response.json()['access_token']}"}
     return UUID(int=0), headers
+
+
+async def test_editing_a_weigh_in_on_the_web_keeps_the_scale_figures(
+    client: AsyncClient, application: FastAPI
+) -> None:
+    from app.models.enums import ScaleMode
+    from app.services.weights import BodyComposition
+
+    headers, user_id = await sign_up(client)
+    saved = await connector(application).log_weight(
+        user_id,
+        Decimal("105.90"),
+        when="2026-11-27T06:31",
+        notes="en ayunas",
+        composition=BodyComposition(
+            body_fat_pct=Decimal("36.1"),
+            fat_mass_kg=Decimal("38.20"),
+            skeletal_muscle_pct=Decimal("43.9"),
+            body_age=57,
+            scale_mode=ScaleMode.NORMAL,
+            source="Fitdays",
+        ),
+    )
+    entry_id = saved["saved"]["id"]
+
+    edited = await client.patch(
+        f"/api/v1/weights/{entry_id}",
+        json={"weight_kg": "105.80", "bone_mass_kg": "3.50", "scale_mode": "athlete"},
+        headers=headers,
+    )
+
+    assert edited.status_code == 200, edited.text
+    body = edited.json()
+    assert body["weight_kg"] == "105.80"
+    assert body["bone_mass_kg"] == "3.50"
+    assert body["scale_mode"] == "athlete"
+    assert body["fat_mass_kg"] == "38.20"
+    assert body["skeletal_muscle_pct"] == "43.9"
+    assert body["body_age"] == 57
+    assert body["source"] == "Fitdays"
+    assert body["notes"] == "en ayunas"
+    assert body["measured_at"].startswith("2026-11-27T05:31:00")
+
+    cleared = await client.patch(
+        f"/api/v1/weights/{entry_id}", json={"body_age": None, "notes": " "}, headers=headers
+    )
+    assert (cleared.json()["body_age"], cleared.json()["notes"]) == (None, None)
+    assert cleared.json()["fat_mass_kg"] == "38.20"
+
+    refused = await client.patch(
+        f"/api/v1/weights/{entry_id}", json={"muscle_pct": "95"}, headers=headers
+    )
+    assert refused.status_code == 422
+    assert (
+        await client.patch(f"/api/v1/weights/{entry_id}", json={"weight_kg": None}, headers=headers)
+    ).status_code == 422

@@ -2,10 +2,11 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, Numeric, String, Text
+from sqlalchemy import DateTime, Enum, ForeignKey, Index, Integer, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
+from app.models.enums import ScaleMode
 
 
 class WeightEntry(Base, UUIDPrimaryKeyMixin, TimestampMixin):
@@ -25,3 +26,22 @@ class WeightEntry(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     visceral_fat: Mapped[Decimal | None] = mapped_column(Numeric(4, 1), nullable=True)
     bmr_kcal: Mapped[int | None] = mapped_column(Integer(), nullable=True)
     source: Mapped[str | None] = mapped_column(String(60), nullable=True)
+
+    # The rest of what Fitdays shows. Same caveat: estimates, kept for reading.
+    bmi: Mapped[Decimal | None] = mapped_column(Numeric(4, 1), nullable=True)
+    fat_mass_kg: Mapped[Decimal | None] = mapped_column(Numeric(5, 2), nullable=True)
+    fat_free_mass_kg: Mapped[Decimal | None] = mapped_column(Numeric(5, 2), nullable=True)
+    muscle_pct: Mapped[Decimal | None] = mapped_column(Numeric(4, 1), nullable=True)
+    skeletal_muscle_pct: Mapped[Decimal | None] = mapped_column(Numeric(4, 1), nullable=True)
+    bone_mass_kg: Mapped[Decimal | None] = mapped_column(Numeric(5, 2), nullable=True)
+    protein_pct: Mapped[Decimal | None] = mapped_column(Numeric(4, 1), nullable=True)
+    protein_mass_kg: Mapped[Decimal | None] = mapped_column(Numeric(5, 2), nullable=True)
+    water_mass_kg: Mapped[Decimal | None] = mapped_column(Numeric(5, 2), nullable=True)
+    subcutaneous_fat_pct: Mapped[Decimal | None] = mapped_column(Numeric(4, 1), nullable=True)
+    body_age: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+    recommended_weight_kg: Mapped[Decimal | None] = mapped_column(Numeric(5, 2), nullable=True)
+    #: Fat and muscle from different modes cannot be compared with each other.
+    scale_mode: Mapped[ScaleMode | None] = mapped_column(
+        Enum(ScaleMode, name="scale_mode", native_enum=False, create_constraint=True),
+        nullable=True,
+    )

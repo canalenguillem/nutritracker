@@ -25,7 +25,8 @@ export const useRecordWeight = () => {
     mutationFn: createWeight,
     onSuccess: async () => {
       // A reading changes the profile weight as well as the history.
-      await queryClient.invalidateQueries({ queryKey: weightKeys.history });
+      // "weights" holds both the trend and the entries the composition reads.
+      await queryClient.invalidateQueries({ queryKey: ["weights"] });
       await queryClient.invalidateQueries({ queryKey: weightKeys.profile });
     },
   });

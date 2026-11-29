@@ -406,6 +406,38 @@ async def _connect_and_record(client: AsyncClient) -> None:
     saved = json.loads(result["content"][0]["text"])["saved"]
     assert saved["kcal"] == 420
 
+    weight_tool = next(
+        tool for tool in listed.json()["result"]["tools"] if tool["name"] == "log_weight"
+    )
+    properties = weight_tool["inputSchema"]["properties"]
+    assert "«Músculo esquelético»" in properties["skeletal_muscle_pct"]["description"]
+    assert "«Peso objetivo recomendado»" in properties["recommended_weight_kg"]["description"]
+    weighed = await client.post(
+        "/mcp",
+        json=_rpc(
+            "tools/call",
+            {
+                "name": "log_weight",
+                "arguments": {
+                    "weight_kg": 105.9,
+                    "source": "Fitdays",
+                    "scale_mode": "athlete",
+                    "bmi": 34.6,
+                    "fat_mass_kg": 38.2,
+                    "skeletal_muscle_pct": 43.9,
+                    "body_age": 57,
+                },
+            },
+        ),
+        headers=bearer,
+    )
+    result = weighed.json()["result"]
+    assert not result.get("isError"), result
+    saved = json.loads(result["content"][0]["text"])["saved"]
+    assert saved["scale_mode"] == "athlete"
+    assert saved["fat_mass_kg"] == 38.2
+    assert saved["bmi"] == 34.6
+
 
 _INIT = {
     "protocolVersion": "2025-06-18",
@@ -1538,6 +1570,115 @@ async def test_a_body_composition_that_cannot_be_is_refused(
         await tools.log_weight(
             user_id, Decimal("70"), composition=BodyComposition(muscle_kg=Decimal("80"))
         )
+    assert (await tools.read_day(user_id))["weight_kg"] is None
+
+
+FITDAYS = {
+    "source": "Fitdays",
+    "bmi": Decimal("34.6"),
+    "body_fat_pct": Decimal("36.1"),
+    "fat_mass_kg": Decimal("38.20"),
+    "fat_free_mass_kg": Decimal("67.70"),
+    "muscle_kg": Decimal("63.40"),
+    "muscle_pct": Decimal("59.9"),
+    "skeletal_muscle_pct": Decimal("43.9"),
+    "bone_mass_kg": Decimal("3.50"),
+    "protein_pct": Decimal("14.6"),
+    "protein_mass_kg": Decimal("15.50"),
+    "water_pct": Decimal("46.0"),
+    "water_mass_kg": Decimal("48.70"),
+    "subcutaneous_fat_pct": Decimal("23.4"),
+    "visceral_fat": Decimal("18.4"),
+    "bmr_kcal": 1967,
+    "body_age": 57,
+    "recommended_weight_kg": Decimal("77.80"),
+}
+
+
+async def test_everything_fitdays_shows_is_kept_and_read_back(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    from app.models.enums import ScaleMode
+    from app.services.weights import BodyComposition
+
+    user_id = await add_user(session_factory, "a@example.com")
+    result = await tools.log_weight(
+        user_id,
+        Decimal("105.90"),
+        when="06:31",
+        composition=BodyComposition(**FITDAYS, scale_mode=ScaleMode.NORMAL),  # type: ignore[arg-type]
+    )
+
+    expected = {
+        name: (float(value) if isinstance(value, Decimal) else value)
+        for name, value in FITDAYS.items()
+    } | {"scale_mode": "normal"}
+    assert {name: result["saved"][name] for name in expected} == expected
+    day = await tools.read_day(user_id)
+    assert day["body_composition"] == expected
+    row = (await tools.read_range(user_id, week="esta"))["days"][-1]
+    assert row["date"] == "2026-11-12"
+    assert {name: row[name] for name in expected if name != "source"} == {
+        name: value for name, value in expected.items() if name != "source"
+    }
+
+
+async def test_fat_and_muscle_change_only_within_one_scale_mode(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    from app.models.enums import ScaleMode
+    from app.services.weights import BodyComposition
+
+    user_id = await add_user(session_factory, "a@example.com")
+
+    async def weigh(day: str, fat: str, mass: str, muscle: str, mode: ScaleMode) -> None:
+        await tools.log_weight(
+            user_id,
+            Decimal("105"),
+            when=f"{day}T07:00",
+            composition=BodyComposition(
+                body_fat_pct=Decimal(fat),
+                fat_mass_kg=Decimal(mass),
+                muscle_kg=Decimal(muscle),
+                scale_mode=mode,
+            ),
+        )
+
+    await weigh("2026-11-09", "23.9", "25.10", "74.90", ScaleMode.ATHLETE)
+    await weigh("2026-11-11", "36.0", "37.90", "63.20", ScaleMode.NORMAL)
+
+    mixed = await tools.read_range(user_id, week="esta")
+    for name in ("body_fat_pct", "fat_mass_kg", "muscle_kg"):
+        assert mixed[name]["change"] is None
+        assert "athlete" in mixed[name]["change_note"]
+    assert mixed["fat_mass_kg"]["first"] == 25.1
+    assert mixed["fat_mass_kg"]["last"] == 37.9
+
+    await weigh("2026-11-09", "36.4", "38.30", "63.00", ScaleMode.NORMAL)
+    same = await tools.read_range(user_id, week="esta")
+    assert same["fat_mass_kg"] == {"first": 38.3, "last": 37.9, "change": -0.4}
+    assert same["muscle_kg"]["change"] == 0.2
+
+
+async def test_fitdays_figures_that_cannot_be_are_refused(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    from app.services.weights import BodyComposition
+
+    user_id = await add_user(session_factory, "a@example.com")
+    for wrong in (
+        BodyComposition(bmi=Decimal("9.9")),
+        BodyComposition(bmi=Decimal("80.1")),
+        BodyComposition(muscle_pct=Decimal("0.5")),
+        BodyComposition(subcutaneous_fat_pct=Decimal("91")),
+        BodyComposition(bone_mass_kg=Decimal("0.4")),
+        BodyComposition(recommended_weight_kg=Decimal("251")),
+        BodyComposition(body_age=9),
+        BodyComposition(body_age=101),
+    ):
+        name = next(key for key, value in vars(wrong).items() if value is not None)
+        with pytest.raises(ToolInputError, match=name):
+            await tools.log_weight(user_id, Decimal("105"), composition=wrong)
     assert (await tools.read_day(user_id))["weight_kg"] is None
 
 

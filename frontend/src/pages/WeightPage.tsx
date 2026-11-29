@@ -6,7 +6,10 @@ import { useForm } from "react-hook-form";
 import { FormField } from "../components/FormField";
 import { PageLoader } from "../components/PageLoader";
 import { TargetProjection } from "../components/TargetProjection";
+import { CompositionChart } from "../components/CompositionChart";
 import { LatestComposition } from "../components/LatestComposition";
+import { localDay } from "../components/WaterAndScale";
+import { useWeighIns } from "../features/days/useDayExtras";
 import { WeightChart } from "../components/WeightChart";
 import { getMealErrorMessage } from "../features/meals/mealErrors";
 import {
@@ -28,6 +31,7 @@ const timeValue = (now: Date): string => `${pad(now.getHours())}:${pad(now.getMi
 
 export const WeightPage = () => {
   const history = useWeightHistory();
+  const weighIns = useWeighIns();
   const recordWeight = useRecordWeight();
   const [submissionError, setSubmissionError] = useState<string | null>(null);
   const [now] = useState(() => new Date());
@@ -65,6 +69,10 @@ export const WeightPage = () => {
   const data = history.data;
   const points = data?.points ?? [];
   const recent = [...points].reverse().slice(0, 14);
+  const entries = weighIns.data ?? [];
+  // The trend has one point a day; the day's last reading is the one to edit.
+  const entryOn = (day: string) =>
+    entries.filter((entry) => localDay(entry.measuredAt) === day).at(-1);
 
   return (
     <section className="add-meal">
@@ -140,6 +148,8 @@ export const WeightPage = () => {
 
         <LatestComposition />
 
+        <CompositionChart entries={entries} />
+
         <form className="add-meal__form" onSubmit={(event) => void onSubmit(event)} noValidate>
           {submissionError ? (
             <p className="auth-form__error" role="alert">
@@ -204,6 +214,14 @@ export const WeightPage = () => {
                   <span className="weight-list__trend">
                     tendencia {formatKilos(point.trendKg)}
                   </span>
+                  {entryOn(point.measuredOn) ? (
+                    <Link
+                      className="meal-card__edit weight-list__edit"
+                      to={`/weights/${entryOn(point.measuredOn)?.id}/edit`}
+                    >
+                      Editar
+                    </Link>
+                  ) : null}
                 </li>
               ))}
             </ul>

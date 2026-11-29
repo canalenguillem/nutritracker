@@ -9,6 +9,7 @@ from app.schemas.weights import (
     WeightEntryResponse,
     WeightHistoryResponse,
     WeightPointResponse,
+    WeightUpdateRequest,
 )
 from app.services.weights import NewWeightEntry, WeightEntryNotFoundError
 
@@ -71,6 +72,30 @@ async def create_weight(
             notes=payload.notes,
         ),
     )
+    return WeightEntryResponse.model_validate(entry)
+
+
+@router.patch("/{entry_id}", response_model=WeightEntryResponse)
+async def update_weight(
+    entry_id: UUID,
+    payload: WeightUpdateRequest,
+    user: CurrentUserDependency,
+    service: WeightServiceDependency,
+) -> WeightEntryResponse:
+    """Change only what was sent, so a web edit keeps what the connector stored."""
+    changes = {name: getattr(payload, name) for name in payload.model_fields_set}
+    for required in ("weight_kg", "measured_at"):
+        if required in changes and changes[required] is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"{required} cannot be empty.",
+            )
+    try:
+        entry = await service.update_entry(user, entry_id, changes)
+    except WeightEntryNotFoundError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="This weight entry does not exist."
+        ) from error
     return WeightEntryResponse.model_validate(entry)
 
 

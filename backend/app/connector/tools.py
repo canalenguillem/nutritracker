@@ -28,6 +28,7 @@ from app.models.enums import (
     FoodSource,
     MealSource,
     MealType,
+    ScaleMode,
     SleepQuality,
     UserStatus,
 )
@@ -1364,12 +1365,50 @@ def _counted_calories(
     return None, kind or CaloriesKind.TOTAL
 
 
+#: Fitdays figures checked as a share of the body, and as a mass in kilos.
+PERCENT_FIELDS = ("muscle_pct", "skeletal_muscle_pct", "protein_pct", "subcutaneous_fat_pct")
+KILO_FIELDS = (
+    "fat_mass_kg",
+    "fat_free_mass_kg",
+    "bone_mass_kg",
+    "protein_mass_kg",
+    "water_mass_kg",
+    "recommended_weight_kg",
+)
+#: What get_range gives per day, beside the weight.
+RANGE_COMPOSITION = (
+    "body_fat_pct",
+    "fat_mass_kg",
+    "muscle_kg",
+    "water_pct",
+    "visceral_fat",
+    "bmr_kcal",
+    "bmi",
+    "fat_free_mass_kg",
+    "muscle_pct",
+    "skeletal_muscle_pct",
+    "bone_mass_kg",
+    "protein_pct",
+    "protein_mass_kg",
+    "water_mass_kg",
+    "subcutaneous_fat_pct",
+    "body_age",
+    "recommended_weight_kg",
+)
+
+
 def _check_composition(body: BodyComposition, weight_kg: Decimal) -> None:
     check_range(body.body_fat_pct, 3, 75, "body_fat_pct")
     check_range(body.muscle_kg, 10, 200, "muscle_kg")
     check_range(body.water_pct, 20, 80, "water_pct")
     check_range(body.visceral_fat, 1, 60, "visceral_fat")
     check_range(body.bmr_kcal, 500, 5_000, "bmr_kcal")
+    check_range(body.bmi, 10, 80, "bmi")
+    for name in PERCENT_FIELDS:
+        check_range(getattr(body, name), 1, 90, name)
+    for name in KILO_FIELDS:
+        check_range(getattr(body, name), 0.5, 250, name)
+    check_range(body.body_age, 10, 100, "body_age")
     if body.muscle_kg is not None and body.muscle_kg >= weight_kg:
         raise ToolInputError(
             f"muscle_kg ({body.muscle_kg}) no puede ser el peso entero ({weight_kg} kg)."
@@ -1378,10 +1417,18 @@ def _check_composition(body: BodyComposition, weight_kg: Decimal) -> None:
 
 def _composition_view(entry: WeightEntry) -> dict[str, Any]:
     return {
-        name: (_number(value, "0.01") if isinstance(value, Decimal) else value)
+        name: _composition_value(value)
         for name, value in vars(composition_of(entry)).items()
         if value is not None
     }
+
+
+def _composition_value(value: object) -> Any:
+    if isinstance(value, Decimal):
+        return _number(value, "0.01")
+    if isinstance(value, ScaleMode):
+        return value.value
+    return value
 
 
 def _check_sleep(details: SleepDetails, minutes_in_bed: int) -> None:
@@ -1706,8 +1753,11 @@ def _range_row(parts: _DayParts) -> dict[str, Any]:
         "events": [event.type.value for event in parts.events],
         "water_ml": _water_ml(parts),
         "weight_kg": _number(parts.weigh_in.weight_kg, "0.01") if parts.weigh_in else None,
-        "body_fat_pct": (_number(parts.weigh_in.body_fat_pct, "0.01") if parts.weigh_in else None),
-        "muscle_kg": _number(parts.weigh_in.muscle_kg, "0.01") if parts.weigh_in else None,
+        **{
+            name: (_composition_value(getattr(parts.weigh_in, name)) if parts.weigh_in else None)
+            for name in RANGE_COMPOSITION
+        },
+        "scale_mode": (_composition_value(parts.weigh_in.scale_mode) if parts.weigh_in else None),
         "complete": parts.status.complete,
         "complete_source": parts.status.source,
         "note": parts.status.note,
@@ -1775,21 +1825,30 @@ def _range_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
     weighed = [row for row in rows if row["weight_kg"] is not None]
 
     def first_and_last(name: str) -> dict[str, Any]:
-        measured = [row[name] for row in rows if row[name] is not None]
+        measured = [row for row in rows if row[name] is not None]
         if not measured:
             return {"first": None, "last": None, "change": None}
-        change = (
-            _number(Decimal(str(measured[-1])) - Decimal(str(measured[0])), "0.01")
-            if len(measured) >= 2
-            else None
-        )
-        return {"first": measured[0], "last": measured[-1], "change": change}
+        first, last = measured[0], measured[-1]
+        summary: dict[str, Any] = {"first": first[name], "last": last[name], "change": None}
+        if len(measured) < 2:
+            return summary
+        if first["scale_mode"] != last["scale_mode"]:
+            # The athlete mode reports far less fat and more muscle: the
+            # difference would be the mode, not the body.
+            summary["change_note"] = (
+                f"Sin cambio: el primer pesaje es en modo {first['scale_mode'] or 'sin indicar'}"
+                f" y el último en modo {last['scale_mode'] or 'sin indicar'}."
+            )
+            return summary
+        summary["change"] = _number(Decimal(str(last[name])) - Decimal(str(first[name])), "0.01")
+        return summary
 
     return {
         "days": rows,
         "totals": {field: total(field, rows) for field in _SUMMED_FIELDS},
         "body_fat_pct": first_and_last("body_fat_pct"),
         "muscle_kg": first_and_last("muscle_kg"),
+        "fat_mass_kg": first_and_last("fat_mass_kg"),
         "weight": {
             "first_kg": weighed[0]["weight_kg"] if weighed else None,
             "last_kg": weighed[-1]["weight_kg"] if weighed else None,

@@ -29,6 +29,7 @@ from app.models.enums import (
     ExerciseIntensity,
     FoodSource,
     MealType,
+    ScaleMode,
     SleepQuality,
 )
 from app.services.exercises import ExerciseDetails
@@ -86,6 +87,9 @@ PESO (foto de la báscula o «peso 107,2»):
 - `log_weight` con los kilos. Uno por día: otro el mismo día sustituye al anterior. Si no dicen
   la hora, no la pongas. Si es la báscula de bioimpedancia (Healthkeep), pasa también grasa,
   músculo, agua, grasa visceral, basal y source; no las pongas en notes.
+- Si es la báscula Fitdays, pasa todos los campos que salgan en la captura; no pongas en notes
+  lo que tenga campo. Pon siempre scale_mode («Modo atleta» = athlete, si no normal): la grasa
+  y el músculo de un modo no se comparan con los del otro.
 - Comenta la tendencia (trend_kg, change_7_days_kg), no la cifra suelta: el peso de un día
   sube y baja con el agua, y la grasa de bioimpedancia todavía más.
 
@@ -583,18 +587,66 @@ def build_connector(
         bmr_kcal: Annotated[int | None, Field(description="Metabolismo basal de la báscula.")] = (
             None
         ),
-        source: Annotated[str | None, Field(max_length=60, description="«Healthkeep»")] = None,
+        source: Annotated[
+            str | None, Field(max_length=60, description="«Fitdays», «Healthkeep»")
+        ] = None,
+        bmi: Annotated[float | None, Field(description="«IMC».")] = None,
+        fat_mass_kg: Annotated[float | None, Field(description="«Masa grasa», kg.")] = None,
+        fat_free_mass_kg: Annotated[
+            float | None,
+            Field(
+                description="«Peso corporal sin grasa» (en la versión antigua, «Pérdida de "
+                "grasa»), kg."
+            ),
+        ] = None,
+        muscle_pct: Annotated[
+            float | None, Field(description="«Ritmo muscular» o «Frecuencia muscular», %.")
+        ] = None,
+        skeletal_muscle_pct: Annotated[
+            float | None, Field(description="«Músculo esquelético», %.")
+        ] = None,
+        bone_mass_kg: Annotated[
+            float | None, Field(description="«Masa ósea» o «Masa esquelética», kg.")
+        ] = None,
+        protein_pct: Annotated[float | None, Field(description="«Proteína», %.")] = None,
+        protein_mass_kg: Annotated[float | None, Field(description="«Masa proteica», kg.")] = (
+            None
+        ),
+        water_mass_kg: Annotated[float | None, Field(description="«Peso del agua», kg.")] = None,
+        subcutaneous_fat_pct: Annotated[
+            float | None, Field(description="«Grasa subcutánea», %.")
+        ] = None,
+        body_age: Annotated[
+            int | None, Field(description="«Edad del cuerpo» o «Edad corporal», años.")
+        ] = None,
+        recommended_weight_kg: Annotated[
+            float | None, Field(description="«Peso objetivo recomendado», kg.")
+        ] = None,
+        scale_mode: Annotated[
+            Literal["normal", "athlete"] | None,
+            Field(description="«Modo atleta» = athlete; si no, normal."),
+        ] = None,
     ) -> dict[str, Any]:
         """Guarda un pesaje y devuelve la tendencia. Uno por día: otro ese día lo sustituye.
 
         Si la báscula da composición corporal, pásala; solo se guarda lo que venga.
-        get_day y get_range muestran el peso, la grasa y el músculo de cada día.
-        Ejemplo: log_weight(weight_kg=106.8, when="07:05", body_fat_pct=33.4, muscle_kg=67.5,
-        water_pct=48.9, visceral_fat=15, bmr_kcal=2030, source="Healthkeep").
+        Con la báscula Fitdays, pasa todos los campos que salgan en la captura (cada uno
+        lleva en su descripción el nombre que usa Fitdays) y scale_mode; en notes, solo lo
+        que no tenga campo.
+        get_day y get_range muestran el peso y la composición de cada día.
+        Ejemplo: log_weight(weight_kg=105.9, when="06:31", source="Fitdays",
+        scale_mode="normal", bmi=34.6, body_fat_pct=36.1, fat_mass_kg=38.2,
+        fat_free_mass_kg=67.7, muscle_kg=63.4, muscle_pct=59.9, skeletal_muscle_pct=43.9,
+        bone_mass_kg=3.5, protein_pct=14.6, protein_mass_kg=15.5, water_pct=46.0,
+        water_mass_kg=48.7, subcutaneous_fat_pct=23.4, visceral_fat=18.4, bmr_kcal=1967,
+        body_age=57, recommended_weight_kg=77.8).
         """
 
         def tenth(value: float | None) -> Decimal | None:
             return Decimal(str(value)).quantize(Decimal("0.1")) if value is not None else None
+
+        def hundredth(value: float | None) -> Decimal | None:
+            return Decimal(str(value)).quantize(Decimal("0.01")) if value is not None else None
 
         return await _run(
             tools.log_weight(
@@ -609,6 +661,19 @@ def build_connector(
                     visceral_fat=tenth(visceral_fat),
                     bmr_kcal=bmr_kcal,
                     source=(source or "").strip() or None,
+                    bmi=tenth(bmi),
+                    fat_mass_kg=hundredth(fat_mass_kg),
+                    fat_free_mass_kg=hundredth(fat_free_mass_kg),
+                    muscle_pct=tenth(muscle_pct),
+                    skeletal_muscle_pct=tenth(skeletal_muscle_pct),
+                    bone_mass_kg=hundredth(bone_mass_kg),
+                    protein_pct=tenth(protein_pct),
+                    protein_mass_kg=hundredth(protein_mass_kg),
+                    water_mass_kg=hundredth(water_mass_kg),
+                    subcutaneous_fat_pct=tenth(subcutaneous_fat_pct),
+                    body_age=body_age,
+                    recommended_weight_kg=hundredth(recommended_weight_kg),
+                    scale_mode=ScaleMode(scale_mode) if scale_mode else None,
                 ),
             )
         )

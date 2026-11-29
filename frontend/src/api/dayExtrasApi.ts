@@ -1,5 +1,11 @@
 import { z } from "zod";
 
+import {
+  COMPOSITION_FIELDS,
+  type Composition,
+  type CompositionKey,
+  type ScaleMode,
+} from "../features/weight/composition";
 import { httpClient } from "./httpClient";
 
 export const eventTypeSchema = z.enum([
@@ -32,26 +38,19 @@ const dayWaterSchema = z
   })
   .passthrough();
 
-const optionalNumber = z
-  .string()
-  .nullable()
-  .default(null)
-  .transform((value) => (value === null ? null : Number(value)));
-
 const weighInSchema = z
   .object({
     id: z.string().uuid(),
     weight_kg: z.string(),
     measured_at: z.string(),
     notes: z.string().nullable(),
-    body_fat_pct: optionalNumber,
-    muscle_kg: optionalNumber,
-    water_pct: optionalNumber,
-    visceral_fat: optionalNumber,
-    bmr_kcal: z.number().int().nullable().default(null),
     source: z.string().nullable().default(null),
+    scale_mode: z.enum(["normal", "athlete"]).nullable().default(null),
   })
   .passthrough();
+
+/** Decimals come as strings and whole numbers as numbers; both read as numbers. */
+const figureSchema = z.union([z.string(), z.number()]).nullable().optional();
 
 export type EventType = z.infer<typeof eventTypeSchema>;
 
@@ -69,16 +68,13 @@ export interface DayWater {
   readonly entries: readonly { readonly id: string; readonly drunkAt: string; readonly ml: number }[];
 }
 
-export interface WeighIn {
+export interface WeighIn extends Composition {
   readonly id: string;
   readonly weightKg: number;
   readonly measuredAt: string;
-  readonly bodyFatPct: number | null;
-  readonly muscleKg: number | null;
-  readonly waterPct: number | null;
-  readonly visceralFat: number | null;
-  readonly bmrKcal: number | null;
+  readonly notes: string | null;
   readonly source: string | null;
+  readonly scaleMode: ScaleMode | null;
 }
 
 export const getDayEvents = async (day: string): Promise<DayEvent[]> => {
@@ -110,24 +106,37 @@ export const getDayWater = async (day: string): Promise<DayWater> => {
   };
 };
 
+const toComposition = (raw: Record<string, unknown>): Composition => {
+  const composition = {} as Record<CompositionKey, number | null>;
+  for (const field of COMPOSITION_FIELDS) {
+    const value = figureSchema.parse(raw[field.api]);
+    composition[field.key] = value === null || value === undefined ? null : Number(value);
+  }
+  return composition;
+};
+
 export const getWeighIns = async (): Promise<WeighIn[]> =>
   z
     .array(weighInSchema)
     .parse((await httpClient.get<unknown>("/weights")).data)
     .map((entry) => ({
+      ...toComposition(entry),
       id: entry.id,
       weightKg: Number(entry.weight_kg),
       measuredAt: entry.measured_at,
-      bodyFatPct: entry.body_fat_pct,
-      muscleKg: entry.muscle_kg,
-      waterPct: entry.water_pct,
-      visceralFat: entry.visceral_fat,
-      bmrKcal: entry.bmr_kcal,
+      notes: entry.notes,
       source: entry.source,
+      scaleMode: entry.scale_mode,
     }));
 
-/** The composition fields a weigh-in carries, if any: the scale may give none. */
+/** Whether the scale said anything beside the weight: it may give nothing else. */
 export const hasComposition = (entry: WeighIn): boolean =>
-  [entry.bodyFatPct, entry.muscleKg, entry.waterPct, entry.visceralFat, entry.bmrKcal].some(
-    (value) => value !== null,
-  );
+  entry.scaleMode !== null || COMPOSITION_FIELDS.some((field) => entry[field.key] !== null);
+
+/** A partial edit: only what is in `changes` is sent, so the rest stays as stored. */
+export const updateWeighIn = async (
+  entryId: string,
+  changes: Readonly<Record<string, string | number | null>>,
+): Promise<void> => {
+  await httpClient.patch(`/weights/${entryId}`, changes);
+};

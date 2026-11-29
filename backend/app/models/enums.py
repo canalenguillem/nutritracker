@@ -88,3 +88,14 @@ class SleepQuality(StrEnum):
     FAIR = "fair"
     GOOD = "good"
     VERY_GOOD = "very_good"
+
+
+class ScaleMode(StrEnum):
+    """How the bioimpedance scale read the body, which changes its fat and muscle.
+
+    The athlete mode assumes more muscle and so reports far less fat; readings
+    in different modes are not comparable.
+    """
+
+    NORMAL = "normal"
+    ATHLETE = "athlete"
