@@ -3799,3 +3799,144 @@ button.meal-card__edit {
   font-size: 0.76rem;
   line-height: 1.5;
 }
+
+/* The weight chart's floating label for the reading under the pointer. */
+.weight-chart__plot {
+  position: relative;
+}
+
+.weight-chart__plot svg {
+  touch-action: pan-y;
+  cursor: crosshair;
+}
+
+.weight-chart__guide {
+  stroke: var(--color-ink-soft);
+  stroke-dasharray: 3 4;
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+  opacity: 0.5;
+}
+
+.weight-chart__active {
+  fill: var(--color-green-dark);
+  stroke: var(--color-paper);
+  stroke-width: 2;
+}
+
+.weight-chart__tooltip {
+  position: absolute;
+  z-index: 1;
+  display: grid;
+  gap: 0.05rem;
+  padding: 0.35rem 0.6rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.6rem;
+  background: var(--color-paper);
+  box-shadow: var(--shadow-small);
+  color: var(--color-green-dark);
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translate(-50%, calc(-100% - 0.7rem));
+}
+
+.weight-chart__tooltip--left {
+  transform: translate(calc(-100% - 0.7rem), -50%);
+}
+
+.weight-chart__tooltip--right {
+  transform: translate(0.7rem, -50%);
+}
+
+.weight-chart__tooltip-day {
+  color: var(--color-ink-soft);
+  font-size: 0.74rem;
+}
+
+.weight-chart__tooltip--below {
+  transform: translate(-50%, 0.7rem);
+}
+
+.weight-chart__tooltip-trend {
+  color: var(--color-green);
+  font-size: 0.74rem;
+}
+
+/* Calendar months behind the weight: alternate bands and their names on top. */
+.weight-chart__months {
+  position: relative;
+  height: 2.1rem;
+}
+
+.weight-chart__month {
+  position: absolute;
+  bottom: 0.3rem;
+  display: grid;
+  justify-items: center;
+  color: var(--color-ink-soft);
+  font-size: 0.78rem;
+  line-height: 1.15;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+
+.weight-chart__month small {
+  color: var(--color-ink-soft);
+  font-size: 0.66rem;
+  opacity: 0.8;
+}
+
+.weight-chart__week {
+  fill: rgb(29 88 72 / 5%);
+}
+
+.weight-chart__month-edge {
+  stroke: rgb(23 52 45 / 22%);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+/* Zooming the weight chart. */
+.weight-chart__zoom {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-bottom: 0.4rem;
+}
+
+.weight-chart__zoom-steps {
+  display: inline-flex;
+  gap: 0.3rem;
+  margin-left: auto;
+}
+
+.weight-chart__zoom-button {
+  min-width: 2.2rem;
+  min-height: 2rem;
+  padding: 0.2rem 0.7rem;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-paper);
+  color: var(--color-green-dark);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.weight-chart__zoom-button:hover:not(:disabled) {
+  background: var(--color-green-light);
+}
+
+.weight-chart__zoom-button:disabled {
+  color: var(--color-ink-soft);
+  cursor: default;
+  opacity: 0.5;
+}
+
+.weight-chart__plot svg {
+  user-select: none;
+}
