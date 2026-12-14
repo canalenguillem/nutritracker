@@ -34,7 +34,10 @@ class DailyLog(Base, UUIDPrimaryKeyMixin, TimestampMixin):
 
 class Meal(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     __tablename__ = "meals"
-    __table_args__ = (Index("ix_meals_user_id_eaten_at", "user_id", "eaten_at"),)
+    __table_args__ = (
+        Index("ix_meals_user_id_eaten_at", "user_id", "eaten_at"),
+        Index("uq_meals_user_id_request_id", "user_id", "request_id", unique=True),
+    )
 
     daily_log_id: Mapped[UUID] = mapped_column(
         ForeignKey("daily_logs.id", ondelete="CASCADE"), index=True
@@ -57,6 +60,8 @@ class Meal(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     status: Mapped[MealStatus] = mapped_column(
         Enum(MealStatus, name="meal_status", native_enum=False, create_constraint=True)
     )
+    #: The client's own key for the call that saved this; a retry carries the same one.
+    request_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
     daily_log: Mapped[DailyLog] = relationship(back_populates="meals")
     items: Mapped[list["MealItem"]] = relationship(

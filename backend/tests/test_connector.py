@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 from support import build_settings
@@ -26,9 +27,12 @@ from app.connector.tools import (
     resolve_moment,
 )
 from app.main import create_app
-from app.models.base import Base
+from app.models.base import Base, utc_now
 from app.models.enums import CaloriesKind, ExerciseIntensity, MealType
+from app.models.exercise import Exercise
+from app.models.meal import Meal
 from app.models.user import User, UserProfile
+from app.services.meals import MealService
 
 PUBLIC_URL = "https://nutri.test"
 REDIRECT_URI = "https://claude.ai/api/mcp/auth_callback"
@@ -405,6 +409,20 @@ async def _connect_and_record(client: AsyncClient) -> None:
     assert not result.get("isError"), result
     saved = json.loads(result["content"][0]["text"])["saved"]
     assert saved["kcal"] == 420
+
+    by_name = {tool["name"]: tool["inputSchema"] for tool in listed.json()["result"]["tools"]}
+    for name in ("log_meal", "log_recipe", "log_exercise"):
+        assert {"request_id", "allow_duplicate"} <= by_name[name]["properties"].keys()
+        assert "request_id" not in by_name[name]["required"]
+    for discarded in (False, True):
+        arguments = {"items": [LENTILS], "request_id": "lentejas-1"}
+        called = await client.post(
+            "/mcp",
+            json=_rpc("tools/call", {"name": "log_meal", "arguments": arguments}),
+            headers=bearer,
+        )
+        answer = json.loads(called.json()["result"]["content"][0]["text"])
+        assert answer.get("already_saved", False) is discarded
 
     weight_tool = next(
         tool for tool in listed.json()["result"]["tools"] if tool["name"] == "log_weight"
@@ -967,18 +985,128 @@ async def test_a_refresh_token_used_up_by_a_parallel_refresh_is_a_clean_invalid_
 
 
 # --------------------------------------------------------------------- retries
-async def test_a_retried_meal_is_not_saved_twice(
+SOUP = [food(name="Caldo", kcal=420), food(name="Pollo", quantity=200)]
+
+
+async def _age(
+    factory: async_sessionmaker[AsyncSession], model: type[Meal] | type[Exercise], age: timedelta
+) -> None:
+    """Make everything saved so far look saved that long ago."""
+    async with factory() as session:
+        await session.execute(update(model).values(created_at=utc_now() - age))
+        await session.commit()
+
+
+async def _soup(tools: NutritionTools, user_id: UUID, when: str, **extra: Any) -> dict[str, Any]:
+    return await tools.log_recipe(
+        user_id, "Sopa de pollo", grams=Decimal("317"), when=when, **extra
+    )
+
+
+@pytest.fixture
+async def soup_eater(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> UUID:
+    user_id = await add_user(session_factory, "sopa@example.com")
+    # 1.300 g so that 317 g gives figures with more decimals than are stored.
+    await tools.save_recipe(
+        user_id, "Sopa de pollo", Decimal("4"), SOUP, cooked_weight_g=Decimal("1300")
+    )
+    return user_id
+
+
+async def test_two_equal_plates_a_minute_apart_are_both_saved(
+    tools: NutritionTools, soup_eater: UUID
+) -> None:
+    # The real case: three plates, the last two noted one right after the other.
+    await _soup(tools, soup_eater, "13:51")
+    second = await _soup(tools, soup_eater, "14:05")
+    third = await _soup(tools, soup_eater, "14:06")
+
+    assert "already_saved" not in second
+    assert "already_saved" not in third
+    assert len(third["day"]["meals"]) == 3
+
+
+async def test_the_same_plate_sent_again_a_minute_later_is_saved(
+    tools: NutritionTools,
+    session_factory: async_sessionmaker[AsyncSession],
+    soup_eater: UUID,
+) -> None:
+    await _soup(tools, soup_eater, "14:05")
+    await _age(session_factory, Meal, timedelta(minutes=1))
+    again = await _soup(tools, soup_eater, "14:05")
+
+    assert "already_saved" not in again
+    assert len(again["day"]["meals"]) == 2
+
+
+async def test_a_repeated_request_id_saves_one_recipe_however_late(
+    tools: NutritionTools,
+    session_factory: async_sessionmaker[AsyncSession],
+    soup_eater: UUID,
+) -> None:
+    first = await _soup(tools, soup_eater, "14:05", request_id="plato-1")
+    await _age(session_factory, Meal, timedelta(hours=2))
+    # allow_duplicate is for the guess by content; the key is not a guess.
+    again = await _soup(tools, soup_eater, "14:05", request_id="plato-1", allow_duplicate=True)
+
+    assert "already_saved" not in first
+    assert again["already_saved"] is True
+    assert again["discarded_because"] == "same_request_id"
+    assert "NO se ha guardado" in again["note"]
+    assert again["saved"]["id"] == first["saved"]["id"]
+    assert len(again["day"]["meals"]) == 1
+
+
+async def test_different_request_ids_are_never_taken_for_a_retry(
+    tools: NutritionTools, soup_eater: UUID
+) -> None:
+    await _soup(tools, soup_eater, "14:05", request_id="plato-1")
+    second = await _soup(tools, soup_eater, "14:05", request_id="plato-2")
+
+    assert "already_saved" not in second
+    assert len(second["day"]["meals"]) == 2
+
+
+async def test_a_request_id_reused_for_something_else_is_an_error(
+    tools: NutritionTools, soup_eater: UUID
+) -> None:
+    await _soup(tools, soup_eater, "14:05", request_id="plato-1")
+
+    with pytest.raises(ToolInputError, match="ya se usó"):
+        await tools.log_meal(soup_eater, [food()], when="14:05", request_id="plato-1")
+    with pytest.raises(ToolInputError, match="ya se usó"):
+        await _soup(tools, soup_eater, "2026-11-11T14:05", request_id="plato-1")
+
+
+async def test_two_people_can_use_the_same_request_id(
+    tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    for email in ("a@example.com", "b@example.com"):
+        user_id = await add_user(session_factory, email)
+        saved = await tools.log_meal(user_id, [food()], when="13:00", request_id="uno")
+        assert "already_saved" not in saved
+
+
+async def test_a_meal_repeated_within_seconds_is_dropped_out_loud_and_can_be_forced(
     tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
 ) -> None:
     user_id = await add_user(session_factory, "a@example.com")
 
     first = await tools.log_meal(user_id, [food()], when="13:00")
-    again = await tools.log_meal(user_id, [food()], when="13:05")
+    again = await tools.log_meal(user_id, [food()], when="13:00")
 
     assert "already_saved" not in first
     assert again["already_saved"] is True
+    assert again["discarded_because"] == "same_content_seconds_ago"
+    assert "allow_duplicate=true" in again["note"]
     assert again["saved"]["id"] == first["saved"]["id"]
     assert len(again["day"]["meals"]) == 1
+
+    forced = await tools.log_meal(user_id, [food()], when="13:00", allow_duplicate=True)
+    assert "already_saved" not in forced
+    assert len(forced["day"]["meals"]) == 2
 
 
 async def test_the_same_food_at_another_time_is_a_second_meal(
@@ -987,29 +1115,63 @@ async def test_the_same_food_at_another_time_is_a_second_meal(
     user_id = await add_user(session_factory, "a@example.com")
 
     await tools.log_meal(user_id, [food(**COFFEE)], when="07:00")
-    later = await tools.log_meal(user_id, [food(**COFFEE)], when="10:00")
-    other = await tools.log_meal(user_id, [food(**COFFEE, quantity=200)], when="10:02")
+    later = await tools.log_meal(user_id, [food(**COFFEE)], when="07:01")
+    other = await tools.log_meal(user_id, [food(**COFFEE, quantity=200)], when="07:01")
 
     assert "already_saved" not in later
     assert "already_saved" not in other
     assert len(other["day"]["meals"]) == 3
 
 
-async def test_a_retried_recipe_and_workout_are_not_saved_twice(
+async def test_workouts_follow_the_same_rules(
     tools: NutritionTools, session_factory: async_sessionmaker[AsyncSession]
 ) -> None:
     user_id = await add_user(session_factory, "a@example.com")
-    await tools.save_recipe(user_id, "Café con nata", Decimal("1"), CREAM_COFFEE)
 
-    await tools.log_recipe(user_id, "Café con nata", servings=Decimal("1"), when="09:00")
-    recipe = await tools.log_recipe(user_id, "Café con nata", servings=Decimal("1"), when="09:00")
-    await _fitboxing(tools, user_id, 2_000)
-    workout = await _fitboxing(tools, user_id, 2_000)
+    async def row(**extra: Any) -> dict[str, Any]:
+        return await tools.log_exercise(
+            user_id, "Remo", 10, ExerciseIntensity.HIGH, calories=100, when="11:00", **extra
+        )
 
-    assert recipe["already_saved"] is True
-    assert workout["already_saved"] is True
-    assert len(workout["day"]["meals"]) == 1
-    assert len(workout["day"]["exercises"]) == 1
+    await row(request_id="serie-1")
+    retried = await row(request_id="serie-1")
+    assert retried["discarded_because"] == "same_request_id"
+    assert len(retried["day"]["exercises"]) == 1
+    with pytest.raises(ToolInputError, match="ya se usó"):
+        await tools.log_exercise(
+            user_id, "Pesas", 30, ExerciseIntensity.HIGH, when="11:00", request_id="serie-1"
+        )
+
+    assert len((await row(request_id="serie-2"))["day"]["exercises"]) == 2
+    assert (await row())["discarded_because"] == "same_content_seconds_ago"
+    assert len((await row(allow_duplicate=True))["day"]["exercises"]) == 3
+    await _age(session_factory, Exercise, timedelta(minutes=1))
+    assert len((await row())["day"]["exercises"]) == 4
+
+
+async def test_a_retry_that_arrives_with_the_first_call_still_saves_one(
+    tools: NutritionTools,
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Both calls look before either has saved: the second finds nothing, hits the
+    # unique index and has to start over.
+    user_id = await add_user(session_factory, "a@example.com")
+    first = await tools.log_meal(user_id, [food()], when="13:00", request_id="uno")
+    look = MealService.find_by_request
+    looks = 0
+
+    async def too_early(self: MealService, user: User, request_id: str) -> Meal | None:
+        nonlocal looks
+        looks += 1
+        return None if looks == 1 else await look(self, user, request_id)
+
+    monkeypatch.setattr(MealService, "find_by_request", too_early)
+    again = await tools.log_meal(user_id, [food()], when="13:00", request_id="uno")
+
+    assert looks == 2
+    assert again["saved"]["id"] == first["saved"]["id"]
+    assert len(again["day"]["meals"]) == 1
 
 
 # ---------------------------------------------------------------------- weight

@@ -5,16 +5,19 @@ what it hands over, on the person's own clock, and reports the day back.
 Keeping it free of MCP types lets it be tested like any other service.
 """
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from enum import StrEnum
+from functools import wraps
 from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from redis.asyncio import Redis
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.day_summary import summarise_day
@@ -106,12 +109,18 @@ MAX_RANGE_DAYS = 31
 MAX_BATCH_MEALS = 62
 #: Two servings of the same dish this close together are the same one recorded twice.
 SAME_SERVING_WINDOW = timedelta(minutes=30)
-#: A save repeated this soon, for the same food at the same time, is the client
-#: retrying a call whose answer it never got, not a second plate.
-RETRY_WINDOW = timedelta(minutes=10)
-RETRY_NOTE = (
-    "Ya estaba guardado hace un momento (seguramente un reintento tras un error): "
-    "no se ha duplicado."
+#: Without a request_id, only a save repeated within seconds, for the same food at
+#: the same time, is taken for a retry. Eating the same plate again is ordinary,
+#: so anything slower than that is a second one.
+RETRY_WINDOW = timedelta(seconds=30)
+SAME_REQUEST_NOTE = (
+    "NO se ha guardado nada nuevo: ya había un registro con este request_id (es el que va en "
+    "saved). Si es otro distinto, repite la llamada con un request_id nuevo."
+)
+SAME_CONTENT_NOTE = (
+    "NO se ha guardado nada nuevo: hace unos segundos se guardó uno igual a la misma hora (es "
+    "el que va en saved) y parece un reintento. Si de verdad es otro, repite la llamada con "
+    "allow_duplicate=true."
 )
 
 MEAL_LABELS = {
@@ -124,6 +133,33 @@ MEAL_LABELS = {
 
 class ToolInputError(Exception):
     """Something the assistant sent that cannot be filed; the message says why."""
+
+
+class _Discarded(StrEnum):
+    """Why a save was taken for a repeat of an earlier one."""
+
+    SAME_REQUEST = "same_request_id"
+    SAME_CONTENT = "same_content_seconds_ago"
+
+
+def _again_if_beaten[**P, T](
+    save: Callable[P, Awaitable[T]],
+) -> Callable[P, Coroutine[Any, Any, T]]:
+    """Run a save once more if another request wrote the same key first.
+
+    Two copies of a call can arrive together and both find nothing saved. The
+    unique index stops the second, which then starts over in a new transaction,
+    where it sees what the first one saved.
+    """
+
+    @wraps(save)
+    async def run(*args: P.args, **kwargs: P.kwargs) -> T:
+        try:
+            return await save(*args, **kwargs)
+        except IntegrityError:
+            return await save(*args, **kwargs)
+
+    return run
 
 
 @dataclass(frozen=True)
@@ -301,6 +337,7 @@ class NutritionTools:
         self._redis = redis_client
 
     # ------------------------------------------------------------------ tools
+    @_again_if_beaten
     async def log_meal(
         self,
         user_id: UUID,
@@ -309,6 +346,8 @@ class NutritionTools:
         meal_type: MealType | None = None,
         notes: str | None = None,
         planned: bool = False,
+        request_id: str | None = None,
+        allow_duplicate: bool = False,
     ) -> dict[str, Any]:
         if not items:
             raise ToolInputError("Una comida necesita al menos un alimento.")
@@ -320,7 +359,7 @@ class NutritionTools:
             moment = resolve_moment(when, zone, self._now(), planned=planned)
             chosen_type = meal_type or meal_type_at(moment.time())
 
-            meal, retried = await self._save_meal(
+            meal, discarded = await self._save_meal(
                 session,
                 user,
                 NewMeal(
@@ -329,7 +368,9 @@ class NutritionTools:
                     items=[_to_new_item(item) for item in items],
                     notes=notes,
                     source=MealSource.PHOTO_AI,
+                    request_id=_request_key(request_id),
                 ),
+                allow_duplicate=allow_duplicate,
             )
             day = await self._day(session, user, local_log_date(meal.eaten_at, user.timezone))
 
@@ -339,9 +380,10 @@ class NutritionTools:
                 "type_chosen_by": "you" if meal_type is not None else "time of day",
                 "day": day,
             },
-            retried,
+            discarded,
         )
 
+    @_again_if_beaten
     async def log_exercise(
         self,
         user_id: UUID,
@@ -356,6 +398,8 @@ class NutritionTools:
         steps: int | None = None,
         details: ExerciseDetails | None = None,
         device_start: str | None = None,
+        request_id: str | None = None,
+        allow_duplicate: bool = False,
     ) -> dict[str, Any]:
         if duration_minutes <= 0:
             raise ToolInputError("La duración tiene que ser de al menos un minuto.")
@@ -376,22 +420,8 @@ class NutritionTools:
 
             services = self._services(session)
             calories_given = _two(calories) if calories is not None else None
-            earlier = await services.exercises.list_exercises(
-                user, local_log_date(moment, user.timezone)
-            )
-            twin = next(
-                (
-                    e
-                    for e in earlier
-                    if _just_saved(e.created_at)
-                    and abs(e.performed_at - naive_utc(moment)) <= RETRY_WINDOW
-                    and e.activity_name.casefold() == activity.strip().casefold()
-                    and e.duration_minutes == duration_minutes
-                    and e.confirmed_calories == calories_given
-                ),
-                None,
-            )
-            exercise = twin or await services.exercises.create_exercise(
+            exercise, discarded = await self._save_exercise(
+                services.exercises,
                 user,
                 NewExercise(
                     activity_name=activity,
@@ -404,15 +434,15 @@ class NutritionTools:
                     calories_kind=calories_kind,
                     steps=steps,
                     details=measured,
+                    request_id=_request_key(request_id),
                 ),
+                allow_duplicate=allow_duplicate,
             )
             day = await self._day(
                 session, user, local_log_date(exercise.performed_at, user.timezone)
             )
 
-        return _with_retry_note(
-            {"saved": _exercise_view(exercise, zone), "day": day}, twin is not None
-        )
+        return _with_retry_note({"saved": _exercise_view(exercise, zone), "day": day}, discarded)
 
     async def update_exercise(
         self,
@@ -762,6 +792,7 @@ class NutritionTools:
             recipes = await self._services(session).recipes.list(user.id, query)
             return {"recipes": [_recipe_view(r, with_ingredients=True) for r in recipes]}
 
+    @_again_if_beaten
     async def log_recipe(
         self,
         user_id: UUID,
@@ -773,6 +804,8 @@ class NutritionTools:
         meal_type: MealType | None = None,
         notes: str | None = None,
         planned: bool = False,
+        request_id: str | None = None,
+        allow_duplicate: bool = False,
     ) -> dict[str, Any]:
         """Record a share of a kept dish as a meal, with anything eaten alongside it."""
         extras = extra_items or []
@@ -789,7 +822,7 @@ class NutritionTools:
 
             zone = _zone(user)
             moment = resolve_moment(when, zone, self._now(), planned=planned)
-            meal, retried = await self._save_meal(
+            meal, discarded = await self._save_meal(
                 session,
                 user,
                 NewMeal(
@@ -798,7 +831,9 @@ class NutritionTools:
                     items=[portion, *(_to_new_item(item) for item in extras)],
                     notes=notes,
                     source=MealSource.PHOTO_AI,
+                    request_id=_request_key(request_id),
                 ),
+                allow_duplicate=allow_duplicate,
             )
             day = await self._day(session, user, local_log_date(meal.eaten_at, user.timezone))
 
@@ -808,7 +843,7 @@ class NutritionTools:
                 "type_chosen_by": "you" if meal_type is not None else "time of day",
                 "day": day,
             },
-            retried,
+            discarded,
         )
 
     async def delete_recipe(self, user_id: UUID, name: str) -> dict[str, Any]:
@@ -1091,22 +1126,62 @@ class NutritionTools:
         }
 
     async def _save_meal(
-        self, session: AsyncSession, user: User, data: NewMeal
-    ) -> tuple[Meal, bool]:
-        """Create the meal, unless it is a retry of one saved a moment ago."""
-        meals = self._services(session).meals
+        self, session: AsyncSession, user: User, data: NewMeal, *, allow_duplicate: bool
+    ) -> tuple[Meal, _Discarded | None]:
+        """Create the meal, unless this call already saved it."""
+        services = self._services(session)
         eaten_at = naive_utc(data.eaten_at)
+        log_date = local_log_date(eaten_at, user.timezone)
         wanted = _signature(data.items)
-        for meal in await meals.list_meals(user, local_log_date(eaten_at, user.timezone)):
-            if (
-                _just_saved(meal.created_at)
-                and abs(meal.eaten_at - eaten_at) <= RETRY_WINDOW
-                and _signature([_stored_item(item) for item in meal.items]) == wanted
-            ):
-                return meal, True
-        meal = await meals.create_meal(user, data)
-        await self._services(session).products.remember(user.id, data.items)
-        return meal, False
+
+        def same_food(meal: Meal) -> bool:
+            return _signature([_stored_item(item) for item in meal.items]) == wanted
+
+        if data.request_id is not None:
+            # The client says which call this is, so what was eaten is not a clue.
+            saved = await services.meals.find_by_request(user, data.request_id)
+            if saved is not None:
+                same_day = local_log_date(saved.eaten_at, user.timezone) == log_date
+                _check_same_request(data.request_id, saved.id, same_day and same_food(saved))
+                return saved, _Discarded.SAME_REQUEST
+        elif not allow_duplicate:
+            for meal in await services.meals.list_meals(user, log_date):
+                if _looks_retried(meal.created_at, meal.eaten_at, eaten_at) and same_food(meal):
+                    return meal, _Discarded.SAME_CONTENT
+
+        meal = await services.meals.create_meal(user, data)
+        await services.products.remember(user.id, data.items)
+        return meal, None
+
+    @staticmethod
+    async def _save_exercise(
+        exercises: ExerciseService, user: User, data: NewExercise, *, allow_duplicate: bool
+    ) -> tuple[Exercise, _Discarded | None]:
+        """Create the workout, unless this call already saved it."""
+        performed_at = naive_utc(data.performed_at)
+        log_date = local_log_date(performed_at, user.timezone)
+
+        def same_workout(exercise: Exercise) -> bool:
+            return (
+                exercise.activity_name.casefold() == data.activity_name.strip().casefold()
+                and exercise.duration_minutes == data.duration_minutes
+                and exercise.confirmed_calories == data.confirmed_calories
+            )
+
+        if data.request_id is not None:
+            saved = await exercises.find_by_request(user, data.request_id)
+            if saved is not None:
+                same_day = local_log_date(saved.performed_at, user.timezone) == log_date
+                _check_same_request(data.request_id, saved.id, same_day and same_workout(saved))
+                return saved, _Discarded.SAME_REQUEST
+        elif not allow_duplicate:
+            for exercise in await exercises.list_exercises(user, log_date):
+                if _looks_retried(
+                    exercise.created_at, exercise.performed_at, performed_at
+                ) and same_workout(exercise):
+                    return exercise, _Discarded.SAME_CONTENT
+
+        return await exercises.create_exercise(user, data), None
 
     def _moment_on(
         self, text: str, zone: ZoneInfo, log_date: date, *, planned: bool = False
@@ -1276,24 +1351,47 @@ def _same_serving(meals: list[Meal], dish: str, moment: datetime) -> Meal | None
     return None
 
 
+def _cents(value: Decimal) -> Decimal:
+    """As the database keeps it, so a fresh figure compares equal to the stored one."""
+    return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
 def _signature(items: list[NewMealItem]) -> list[tuple[str, Decimal, Decimal]]:
     return sorted(
-        (item.name.strip().casefold(), item.quantity.normalize(), item.kcal.normalize())
-        for item in items
+        (item.name.strip().casefold(), _cents(item.quantity), _cents(item.kcal)) for item in items
     )
 
 
-def _just_saved(created_at: datetime) -> bool:
-    # Against the real clock, as created_at is: this is about when the request
-    # arrived, not about the time the food was eaten.
-    return utc_now() - created_at <= RETRY_WINDOW
+def _request_key(request_id: str | None) -> str | None:
+    return (request_id or "").strip() or None
 
 
-def _with_retry_note(result: dict[str, Any], retried: bool) -> dict[str, Any]:
-    if retried:
-        result["already_saved"] = True
-        result["note"] = RETRY_NOTE
-    return result
+def _check_same_request(request_id: str, saved_id: UUID, same: bool) -> None:
+    """A key reused for something else is a mistake: dropping it quietly would lose it."""
+    if not same:
+        raise ToolInputError(
+            f"NO se ha guardado: el request_id «{request_id}» ya se usó para otro registro "
+            f"distinto ({saved_id}). Usa un request_id nuevo para cada registro."
+        )
+
+
+def _looks_retried(created_at: datetime, saved_moment: datetime, moment: datetime) -> bool:
+    # created_at goes against the real clock: it is about when the request
+    # arrived. The moments are when the person says it happened, and two plates
+    # noted together at 21:05 and 21:06 are two plates.
+    return utc_now() - created_at <= RETRY_WINDOW and abs(saved_moment - moment) <= RETRY_WINDOW
+
+
+def _with_retry_note(result: dict[str, Any], discarded: _Discarded | None) -> dict[str, Any]:
+    if discarded is None:
+        return result
+    # First, so it is read before a "saved" that is not from this call.
+    return {
+        "already_saved": True,
+        "discarded_because": discarded.value,
+        "note": (SAME_REQUEST_NOTE if discarded is _Discarded.SAME_REQUEST else SAME_CONTENT_NOTE),
+        **result,
+    }
 
 
 #: A watch's phases and its total are rounded separately, so allow some slack.

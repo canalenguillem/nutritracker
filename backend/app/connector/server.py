@@ -110,9 +110,13 @@ RECETAS (platos que se repiten: «guarda mi pollo al curry»):
 - Un hábito fijo en varios días (el café de las 7 y las 10 de lunes a viernes) va en UNA
   llamada a `log_recipe_batch`, no en una por comida. Guarda antes el hábito como receta.
 
-ERRORES: si una herramienta da error de red o de servidor («Bad Gateway», timeout), puede que
-sí se guardara. Mira `get_day` antes de repetirla. Si la repites enseguida con lo mismo, no se
-duplica: la respuesta trae already_saved=true.
+REINTENTOS Y REPETICIONES: en `log_meal`, `log_recipe` y `log_exercise` pasa siempre un
+request_id nuevo y único por registro (un UUID, por ejemplo). Si una llamada da error de red o
+de servidor («Bad Gateway», timeout), puede que sí se guardara: repítela con el MISMO
+request_id y no se duplicará. Repetir plato es normal: cada plato es un registro, con su propio
+request_id. Si la respuesta trae already_saved=true, esa llamada NO ha guardado nada: lee note
+y, si era otro de verdad, repítela con un request_id nuevo (o con allow_duplicate=true si no
+usas request_id).
 
 CORREGIR: `get_day` da los ids. Para cambiar la hora, el tipo, la nota o los alimentos de una
 comida usa `update_meal`, y para un entrenamiento `update_exercise` (las dos conservan la id).
@@ -221,6 +225,25 @@ Planned = Annotated[
     bool,
     Field(description="True solo para una comida planificada, con hora que aún no ha llegado."),
 ]
+RequestId = Annotated[
+    str | None,
+    Field(
+        max_length=100,
+        description=(
+            "Clave única de este registro (un UUID). Al reintentar tras un error, repite la "
+            "misma: solo se guarda una vez. Otro plato u otra sesión lleva otra clave."
+        ),
+    ),
+]
+AllowDuplicate = Annotated[
+    bool,
+    Field(
+        description=(
+            "Sin request_id, guarda aunque haya uno igual de hace unos segundos. No anula un "
+            "request_id repetido."
+        )
+    ),
+]
 
 
 def _decimal(value: float) -> Decimal:
@@ -289,6 +312,8 @@ def build_connector(
         ] = None,
         notes: Annotated[str | None, Field(max_length=2000)] = None,
         planned: Planned = False,
+        request_id: RequestId = None,
+        allow_duplicate: AllowDuplicate = False,
     ) -> dict[str, Any]:
         """Guarda una comida con sus alimentos y devuelve cómo va el día.
 
@@ -302,6 +327,8 @@ def build_connector(
                 meal_type=MealType(meal_type) if meal_type else None,
                 notes=notes,
                 planned=planned,
+                request_id=request_id,
+                allow_duplicate=allow_duplicate,
             )
         )
 
@@ -344,6 +371,8 @@ def build_connector(
         distance_km: DistanceKm = None,
         adjusted: Adjusted = None,
         adjust_reason: AdjustReason = None,
+        request_id: RequestId = None,
+        allow_duplicate: AllowDuplicate = False,
     ) -> dict[str, Any]:
         """Guarda un entrenamiento. Sin calories ni reloj, el gasto se estima por METs y el peso.
 
@@ -373,6 +402,8 @@ def build_connector(
                 steps=steps,
                 details=_workout_details(watch, distance_km, adjusted, adjust_reason),
                 device_start=watch.device_start if watch is not None else None,
+                request_id=request_id,
+                allow_duplicate=allow_duplicate,
             )
         )
 
@@ -728,6 +759,8 @@ def build_connector(
         ] = None,
         notes: Annotated[str | None, Field(max_length=2000)] = None,
         planned: Planned = False,
+        request_id: RequestId = None,
+        allow_duplicate: AllowDuplicate = False,
     ) -> dict[str, Any]:
         """Apunta una comida con una parte de un plato guardado (raciones o gramos)."""
         return await _run(
@@ -741,6 +774,8 @@ def build_connector(
                 meal_type=MealType(meal_type) if meal_type else None,
                 notes=notes,
                 planned=planned,
+                request_id=request_id,
+                allow_duplicate=allow_duplicate,
             )
         )
 

@@ -12,7 +12,10 @@ from app.models.meal import DailyLog
 
 class Exercise(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     __tablename__ = "exercises"
-    __table_args__ = (Index("ix_exercises_user_id_performed_at", "user_id", "performed_at"),)
+    __table_args__ = (
+        Index("ix_exercises_user_id_performed_at", "user_id", "performed_at"),
+        Index("uq_exercises_user_id_request_id", "user_id", "request_id", unique=True),
+    )
 
     daily_log_id: Mapped[UUID] = mapped_column(
         ForeignKey("daily_logs.id", ondelete="CASCADE"), index=True
@@ -46,6 +49,8 @@ class Exercise(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     steps: Mapped[int | None] = mapped_column(Integer(), nullable=True)
     performed_at: Mapped[datetime] = mapped_column(DateTime())
     notes: Mapped[str | None] = mapped_column(Text(), nullable=True)
+    #: The client's own key for the call that saved this; a retry carries the same one.
+    request_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
     # What the watch recorded, kept apart from what counts. The watch is often
     # started late or stopped late, so duration_minutes and confirmed_calories

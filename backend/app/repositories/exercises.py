@@ -14,6 +14,8 @@ class ExerciseRepository(Protocol):
 
     async def get_for_user(self, user_id: UUID, exercise_id: UUID) -> Exercise | None: ...
 
+    async def get_by_request(self, user_id: UUID, request_id: str) -> Exercise | None: ...
+
     async def list_for_user(
         self, user_id: UUID, log_date: date | None = None
     ) -> list[Exercise]: ...
@@ -32,6 +34,13 @@ class SQLAlchemyExerciseRepository:
 
     async def get_for_user(self, user_id: UUID, exercise_id: UUID) -> Exercise | None:
         statement = select(Exercise).where(Exercise.id == exercise_id, Exercise.user_id == user_id)
+        exercise: Exercise | None = await self._session.scalar(statement)
+        return exercise
+
+    async def get_by_request(self, user_id: UUID, request_id: str) -> Exercise | None:
+        statement = select(Exercise).where(
+            Exercise.user_id == user_id, Exercise.request_id == request_id
+        )
         exercise: Exercise | None = await self._session.scalar(statement)
         return exercise
 

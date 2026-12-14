@@ -69,6 +69,8 @@ class NewExercise:
     #: Steps the watch counted during the session, if it says.
     steps: int | None = None
     details: ExerciseDetails = field(default_factory=ExerciseDetails)
+    #: The client's key for this call, if it sends one.
+    request_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -122,6 +124,7 @@ class ExerciseService:
             steps=data.steps,
             performed_at=performed_at,
             notes=_clean_notes(data.notes),
+            request_id=data.request_id,
         )
         for name, value in data.details.given().items():
             setattr(exercise, name, naive_utc(value) if isinstance(value, datetime) else value)
@@ -129,6 +132,9 @@ class ExerciseService:
 
     async def list_exercises(self, user: User, log_date: date | None = None) -> list[Exercise]:
         return await self._exercises.list_for_user(user.id, log_date)
+
+    async def find_by_request(self, user: User, request_id: str) -> Exercise | None:
+        return await self._exercises.get_by_request(user.id, request_id)
 
     async def get_exercise(self, user: User, exercise_id: UUID) -> Exercise:
         exercise = await self._exercises.get_for_user(user.id, exercise_id)

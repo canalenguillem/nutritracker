@@ -44,6 +44,8 @@ class NewMeal:
     notes: str | None = None
     #: Typed by the person, or estimated by an assistant from a photo.
     source: MealSource = MealSource.MANUAL
+    #: The client's key for this call, if it sends one.
+    request_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -116,6 +118,7 @@ class MealService:
             # Whatever made the estimate, the person saved it, so it is confirmed.
             status=MealStatus.CONFIRMED,
             notes=_clean_notes(data.notes),
+            request_id=data.request_id,
             items=[_to_item(item) for item in data.items],
         )
         _apply_totals(meal)
@@ -123,6 +126,9 @@ class MealService:
 
     async def list_meals(self, user: User, log_date: date | None = None) -> list[Meal]:
         return await self._meals.list_for_user(user.id, log_date)
+
+    async def find_by_request(self, user: User, request_id: str) -> Meal | None:
+        return await self._meals.get_by_request(user.id, request_id)
 
     async def fasting_window(self, user: User, log_date: date, now: datetime) -> FastingWindow:
         """How long the fast that ended on this day lasted.

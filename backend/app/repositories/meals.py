@@ -13,6 +13,8 @@ class MealRepository(Protocol):
 
     async def get_for_user(self, user_id: UUID, meal_id: UUID) -> Meal | None: ...
 
+    async def get_by_request(self, user_id: UUID, request_id: str) -> Meal | None: ...
+
     async def list_for_user(self, user_id: UUID, log_date: date | None = None) -> list[Meal]: ...
 
     async def list_recent_for_user(
@@ -39,6 +41,11 @@ class SQLAlchemyMealRepository:
         # Scoping by user in the query keeps another user's meal indistinguishable
         # from one that does not exist.
         statement = select(Meal).where(Meal.id == meal_id, Meal.user_id == user_id)
+        meal: Meal | None = await self._session.scalar(statement)
+        return meal
+
+    async def get_by_request(self, user_id: UUID, request_id: str) -> Meal | None:
+        statement = select(Meal).where(Meal.user_id == user_id, Meal.request_id == request_id)
         meal: Meal | None = await self._session.scalar(statement)
         return meal
 

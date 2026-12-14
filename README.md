@@ -51,10 +51,14 @@ La Fase 17 lleva el diario a Claude:
 - Peso con `log_weight`: uno por día (otro el mismo día lo sustituye), y
   responde con la tendencia suavizada en lugar de la cifra suelta. `get_day`
   y `get_range` muestran el peso de cada día y el cambio de la semana.
-- Reintentos sin duplicados: si llega otra vez la misma comida, receta o
-  entreno, a la misma hora y pocos minutos después, se devuelve lo ya guardado
-  con `already_saved`. Así, si el servidor guarda pero la respuesta se pierde
-  por el camino, repetir la llamada no crea otra comida.
+- Reintentos sin duplicados: `log_meal`, `log_recipe` y `log_exercise` aceptan
+  un `request_id`. Repetir la llamada con el mismo no guarda nada nuevo, pase el
+  tiempo que pase; con otro, se guarda siempre, porque repetir plato es normal.
+  Usar un `request_id` para algo distinto da error en vez de perderse. Sin
+  `request_id` solo se descarta lo idéntico, a la misma hora y enviado hace menos
+  de 30 segundos, y `allow_duplicate=true` lo guarda igualmente. Cuando se
+  descarta algo, la respuesta lo dice: `already_saved`, `discarded_because` y
+  `note`.
 - Hábitos en lote: `log_recipe_batch` apunta una receta guardada a las mismas
   horas en varios días (hasta 62 comidas), sin duplicar las que ya estén.
 - Lo que dan el reloj y las básculas va en campos propios y no en notas:
